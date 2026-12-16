@@ -372,6 +372,8 @@ tbody tr:hover { background: #fbfcfe; }
 .setting-row strong { color: #38475d; font-size: 10px; font-weight: 660; }
 .setting-row small { margin-top: 5px; color: #8c99aa; font-size: 9px; }
 .setting-row select { min-width: 158px; height: 36px; padding: 0 10px; border: 1px solid #dfe6ee; border-radius: 8px; color: #405068; background: white; font-size: 10px; }
+.reporting-currency-controls { display: flex; align-items: center; gap: 8px; }
+.reporting-currency-controls input { width: 82px; height: 36px; padding: 0 10px; border: 1px solid #dfe6ee; border-radius: 8px; color: #405068; background: white; font-size: 10px; }
 .settings-saved { display: flex; align-items: center; gap: 6px; margin: 13px 0 0; color: #438c74; font-size: 9px; }
 .settings-note { max-width: 780px; margin-top: 17px; padding: 16px 18px; border: 1px solid #e9edf3; border-radius: 10px; background: #fafbfd; }
 .settings-note strong { color: #526078; font-size: 10px; }
@@ -519,7 +521,8 @@ tbody tr:hover { background: #fbfcfe; }
   .tip-banner { align-items: flex-start; flex-wrap: wrap; padding: 11px; }
   .tip-banner > a { margin-left: 40px; }
   .setting-row { align-items: flex-start; flex-direction: column; }
-  .setting-row select { width: 100%; }
+  .setting-row select, .reporting-currency-controls { width: 100%; }
+  .reporting-currency-controls input { flex: 1; }
   .organization-form, .department-form, .compensation-form, .period-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .inline-form { gap: 9px; padding-right: 13px; padding-left: 13px; }
   .approval-form { padding-right: 13px; padding-left: 13px; }

@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Router, type Request, type RequestHandler, type Response } from "express";
 import type { Pool, PoolClient } from "pg";
+import { isSupportedCurrencyCode } from "./currency-utils.js";
 import {
   calculatePayroll,
   PayrollConfigurationError,
   type CompensationInput,
+  type MoneyValue,
   type PayrollFrequency
 } from "./payroll-domain.js";
 
@@ -84,7 +86,7 @@ function normalizeCompensation(row: Record<string, unknown>) {
     name: row.name,
     componentType: row.component_type,
     calculationMethod: row.calculation_method,
-    amount: Number(row.amount),
+    amount: String(row.amount),
     percentageBasis: row.percentage_basis,
     currencyCode: String(row.currency_code).trim(),
     frequency: row.frequency,
@@ -106,7 +108,10 @@ function readCompensation(value: unknown) {
   const name = text(value.name);
   const componentType = value.componentType;
   const calculationMethod = value.calculationMethod;
-  const amount = typeof value.amount === "number" ? value.amount : Number.NaN;
+  const amount = typeof value.amount === "number" || typeof value.amount === "string"
+    ? String(value.amount)
+    : "";
+  const amountNumber = Number(amount);
   const percentageBasis = value.percentageBasis == null || value.percentageBasis === "" ? null : value.percentageBasis;
   const currencyCode = text(value.currencyCode)?.toUpperCase();
   const frequency = value.frequency;
@@ -121,10 +126,10 @@ function readCompensation(value: unknown) {
     !code || !/^[A-Z0-9_]{2,40}$/.test(code) || !name ||
     typeof componentType !== "string" || !componentTypes.includes(componentType as typeof componentTypes[number]) ||
     typeof calculationMethod !== "string" || !calculationMethods.includes(calculationMethod as typeof calculationMethods[number]) ||
-    !Number.isFinite(amount) || amount < 0 ||
-    (calculationMethod === "percentage" && (amount > 100 || !["base_salary", "gross_earnings"].includes(String(percentageBasis)))) ||
+    !/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(amount) || !Number.isFinite(amountNumber) ||
+    (calculationMethod === "percentage" && (amountNumber > 100 || !["base_salary", "gross_earnings"].includes(String(percentageBasis)))) ||
     (calculationMethod === "fixed" && percentageBasis !== null) ||
-    !currencyCode || !/^[A-Z]{3}$/.test(currencyCode) ||
+    !currencyCode ||     !isSupportedCurrencyCode(currencyCode) ||
     typeof frequency !== "string" || !["monthly", "one_time"].includes(frequency) ||
     (calculationMethod === "percentage" && frequency !== "monthly") ||
     !validDate(effectiveFrom) ||
@@ -236,17 +241,17 @@ async function readPeriodDetail(database: QueryExecutor, periodId: string) {
       employeeName: row.employee_name,
       countryCode: row.country_code == null ? null : String(row.country_code).trim(),
       currencyCode: String(row.currency_code).trim(),
-      grossEarnings: Number(row.gross_earnings),
-      totalDeductions: Number(row.total_deductions),
-      employerContributions: Number(row.employer_contributions),
-      netAmount: Number(row.net_amount),
+      grossEarnings: String(row.gross_earnings),
+      totalDeductions: String(row.total_deductions),
+      employerContributions: String(row.employer_contributions),
+      netAmount: String(row.net_amount),
       components: components.rows.map((component: Record<string, unknown>) => ({
         id: component.id,
         code: component.code,
         name: component.name,
         componentType: component.component_type,
-        configuredAmount: Number(component.configured_amount),
-        calculatedAmount: Number(component.calculated_amount),
+        configuredAmount: String(component.configured_amount),
+        calculatedAmount: String(component.calculated_amount),
         currencyCode: String(component.currency_code).trim(),
         isStatutory: component.is_statutory,
         sourceUrl: component.source_url,
@@ -273,7 +278,7 @@ function normalizeCompensationRow(row: Record<string, unknown>): CompensationInp
     name: String(row.name),
     componentType: row.component_type as CompensationInput["componentType"],
     calculationMethod: row.calculation_method as CompensationInput["calculationMethod"],
-    amount: Number(row.amount),
+    amount: String(row.amount),
     percentageBasis: row.percentage_basis as CompensationInput["percentageBasis"],
     currencyCode: String(row.currency_code).trim(),
     frequency: row.frequency as CompensationInput["frequency"],
@@ -463,7 +468,7 @@ export function createPayrollRouter(database: PayrollDatabase) {
         );
         const employeeMap = new Map<string, {
           name: string;
-          salary: number;
+          salary: MoneyValue;
           countryCode: string | null;
           currencyCode: string;
           components: CompensationInput[];
@@ -474,7 +479,7 @@ export function createPayrollRouter(database: PayrollDatabase) {
           if (!employee) {
             employee = {
               name: String(row.employee_name),
-              salary: Number(row.salary),
+              salary: String(row.salary),
               countryCode: row.employee_country_code == null ? null : String(row.employee_country_code).trim(),
               currencyCode: String(row.currency_code).trim(),
               components: []
@@ -610,9 +615,9 @@ export function createPayrollRouter(database: PayrollDatabase) {
     response.json(result.rows.map(row => ({
       ...normalizePeriod(row),
       employeeCount: Number(row.employee_count),
-      grossTotal: Number(row.gross_total),
-      deductionsTotal: Number(row.deductions_total),
-      netTotal: Number(row.net_total)
+      grossTotal: String(row.gross_total),
+      deductionsTotal: String(row.deductions_total),
+      netTotal: String(row.net_total)
     })));
   }));
 

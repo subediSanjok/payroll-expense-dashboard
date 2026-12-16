@@ -400,12 +400,12 @@ class MemoryDatabase {
       return result(this.employees.splice(index, 1));
     }
     if (sql.startsWith("INSERT INTO EXPENSES")) {
-      const [id, title, category, date, amount, status, employee_id] = values;
+      const [id, title, category, date, amount, currency_code, status, employee_id] = values;
       if (this.expenses.some(item => item.id === id)) throw Object.assign(new Error("duplicate"), { code: "23505" });
       if (employee_id && !this.employees.some(item => item.id === employee_id)) {
         throw Object.assign(new Error("employee missing"), { code: "23503" });
       }
-      const expense = { id, title, category, date, amount, status, employee_id };
+      const expense = { id, title, category, date, amount, currency_code, status, employee_id };
       this.expenses.push(expense);
       return result([expense]);
     }
@@ -416,11 +416,11 @@ class MemoryDatabase {
       return result([expense]);
     }
     if (sql.startsWith("UPDATE EXPENSES SET TITLE = $1")) {
-      const expense = this.expenses.find(item => item.id === values[6]);
+      const expense = this.expenses.find(item => item.id === values[7]);
       if (!expense) return result();
       Object.assign(expense, {
         title: values[0], category: values[1], date: values[2], amount: values[3],
-        status: values[4], employee_id: values[5]
+        currency_code: values[4], status: values[5], employee_id: values[6]
       });
       return result([expense]);
     }
@@ -435,6 +435,47 @@ class MemoryDatabase {
   private joinExpense(expense: Row): Row {
     const employee = this.employees.find(item => item.id === expense.employee_id);
     return { ...expense, employee_name: employee?.name ?? null };
+  }
+}
+
+class CurrencyMemoryDatabase {
+  settings = new Map<string, string>([["reporting_currency", "USD"]]);
+  rates: Row[] = [];
+
+  async query(statement: string, values: unknown[] = []) {
+    const sql = statement.replace(/\s+/g, " ").trim().toUpperCase();
+    const result = (rows: Row[] = []) => ({ rows: rows.map(row => ({ ...row })), rowCount: rows.length });
+    if (sql.startsWith("SELECT SETTING_VALUE FROM WORKSPACE_SETTINGS")) {
+      const value = this.settings.get("reporting_currency");
+      return result(value ? [{ setting_value: value }] : []);
+    }
+    if (sql.startsWith("INSERT INTO WORKSPACE_SETTINGS")) {
+      this.settings.set("reporting_currency", String(values[0]));
+      return result([{ setting_value: values[0] }]);
+    }
+    if (sql.startsWith("SELECT * FROM EXCHANGE_RATES")) {
+      return result(this.rates.slice().sort((a, b) => String(b.effective_from).localeCompare(String(a.effective_from))));
+    }
+    if (sql.startsWith("INSERT INTO EXCHANGE_RATES")) {
+      const [id, from_currency, to_currency, rate, effective_from, rate_type, source_name, source_url, notes] = values;
+      if (this.rates.some(row =>
+        row.from_currency === from_currency && row.to_currency === to_currency && row.effective_from === effective_from
+      )) throw Object.assign(new Error("duplicate rate"), { code: "23505" });
+      const row = {
+        id, from_currency, to_currency, rate, effective_from, rate_type,
+        source_name, source_url, notes, created_at: "2026-12-16T00:00:00.000Z"
+      };
+      this.rates.push(row);
+      return result([row]);
+    }
+    if (sql.includes("FROM EXCHANGE_RATES") && sql.includes("WHERE FROM_CURRENCY = $1")) {
+      const [from, to, date] = values;
+      const candidates = this.rates
+        .filter(row => row.from_currency === from && row.to_currency === to && String(row.effective_from) <= String(date))
+        .sort((a, b) => String(b.effective_from).localeCompare(String(a.effective_from)));
+      return result(candidates.slice(0, 1));
+    }
+    throw new Error(`Unexpected currency SQL in API test: ${sql}`);
   }
 }
 
@@ -487,7 +528,7 @@ test("health and employee endpoints validate and persist the full employee workf
       salary: 6500, status: "Pending", department: "Engineering"
     });
     assert.equal(updated.status, 200);
-    assert.equal((await updated.json()).salary, 6500);
+    assert.equal((await updated.json()).salary, "6500");
     assert.equal((await request(baseUrl, "/api/employees/EMP-404", "PUT", {
       name: "Avery A.", role: "Senior Engineer", initials: "AA", salary: 6500,
       status: "Pending", department: "Engineering"
@@ -562,10 +603,13 @@ test("expense endpoints validate, update, and return joined employee data", asyn
 
     const created = await request(baseUrl, "/api/expenses", "POST", {
       id: "EXP-001", title: "Flight", category: "Travel", date: "2026-02-28",
-      amount: 40, employeeId: null
+      amount: "40.125", currencyCode: "EUR", employeeId: null
     });
     assert.equal(created.status, 201);
-    assert.equal((await created.json()).date, "2026-02-28");
+    const savedExpense = await created.json() as Row;
+    assert.equal(savedExpense.date, "2026-02-28");
+    assert.equal(savedExpense.amount, "40.125");
+    assert.equal(savedExpense.currencyCode, "EUR");
     assert.equal((await request(baseUrl, "/api/expenses", "POST", {
       id: "EXP-001", title: "Flight", category: "Travel", date: "2026-02-28", amount: 40
     })).status, 409);
@@ -576,10 +620,12 @@ test("expense endpoints validate, update, and return joined employee data", asyn
     })).status, 404);
     const updated = await request(baseUrl, "/api/expenses/EXP-001", "PUT", {
       title: "Client travel", category: "Travel", date: "2026-03-01",
-      amount: 65, status: "Pending", employeeId: null
+      amount: "65.25", currencyCode: "CAD", status: "Pending", employeeId: null
     });
     assert.equal(updated.status, 200);
-    assert.equal((await updated.json()).amount, 65);
+    const updatedExpense = await updated.json() as Row;
+    assert.equal(updatedExpense.amount, "65.25");
+    assert.equal(updatedExpense.currencyCode, "CAD");
 
     const approved = await request(baseUrl, "/api/expenses/EXP-001/status", "PATCH", { status: "Approved" });
     assert.equal(approved.status, 200);
@@ -615,6 +661,56 @@ test("malformed JSON and unknown routes return client errors", async () => {
     assert.equal(malformed.status, 400);
     assert.equal((await request(baseUrl, "/api/missing")).status, 404);
   });
+});
+
+test("stores reporting currency and converts using effective-dated direct and USD-cross rates", async () => {
+  const database = new CurrencyMemoryDatabase();
+  await withApi(async baseUrl => {
+    assert.deepEqual(await (await request(baseUrl, "/api/reporting-currency")).json(), { currencyCode: "USD" });
+    assert.equal((await request(baseUrl, "/api/reporting-currency", "PUT", { currencyCode: "US" })).status, 400);
+    assert.deepEqual(
+      await (await request(baseUrl, "/api/reporting-currency", "PUT", { currencyCode: "gbp" })).json(),
+      { currencyCode: "GBP" }
+    );
+    assert.equal((await request(baseUrl, "/api/reporting-currency", "PUT", { currencyCode: "ZZZ" })).status, 400);
+
+    const createRate = (fromCurrency: string, toCurrency: string, rate: string, effectiveFrom: string, rateType: "demo" | "verified", sourceName: string) =>
+      request(baseUrl, "/api/exchange-rates", "POST", {
+        fromCurrency, toCurrency, rate, effectiveFrom, rateType, sourceName,
+        sourceUrl: rateType === "verified" ? "https://rates.example.test/source" : null
+      });
+    assert.equal((await request(baseUrl, "/api/exchange-rates", "POST", {
+      fromCurrency: "USD", toCurrency: "GBP", rate: "0.8", effectiveFrom: "2026-01-01",
+      rateType: "verified", sourceName: "No evidence"
+    })).status, 400);
+    assert.equal((await createRate("USD", "GBP", "0.8", "2026-01-01", "demo", "Illustrative rate")).status, 201);
+    assert.equal((await createRate("USD", "GBP", "0.9", "2026-02-01", "verified", "Treasury feed")).status, 201);
+    assert.equal((await createRate("EUR", "USD", "1.1", "2026-01-01", "verified", "Bank statement")).status, 201);
+    assert.equal((await createRate("GBP", "CAD", "1.25", "2026-01-01", "verified", "Treasury feed")).status, 201);
+
+    const conversionResponse = await request(baseUrl, "/api/reporting-conversions", "POST", {
+      items: [
+        { id: "old-usd", amount: "10.00625", currencyCode: "USD", effectiveDate: "2026-01-15" },
+        { id: "new-usd", amount: "10", currencyCode: "USD", effectiveDate: "2026-03-01" },
+        { id: "cross-eur", amount: "10", currencyCode: "EUR", effectiveDate: "2026-02-15" },
+        { id: "inverse-cad", amount: "10", currencyCode: "CAD", effectiveDate: "2026-02-15" },
+        { id: "missing", amount: "10", currencyCode: "JPY", effectiveDate: "2026-01-15" }
+      ]
+    });
+    assert.equal(conversionResponse.status, 200);
+    const conversions = await conversionResponse.json() as { currencyCode: string; items: Row[] };
+    assert.equal(conversions.currencyCode, "GBP");
+    assert.equal(conversions.items.find(row => row.id === "old-usd")?.amount, "8.01");
+    assert.equal(conversions.items.find(row => row.id === "old-usd")?.rateType, "demo");
+    assert.equal(conversions.items.find(row => row.id === "new-usd")?.amount, "9.00");
+    assert.equal(conversions.items.find(row => row.id === "new-usd")?.rateType, "verified");
+    assert.equal(conversions.items.find(row => row.id === "cross-eur")?.amount, "9.90");
+    assert.equal(conversions.items.find(row => row.id === "cross-eur")?.rateType, "verified");
+    assert.equal(conversions.items.find(row => row.id === "inverse-cad")?.amount, "8.00");
+    assert.equal(conversions.items.find(row => row.id === "missing")?.amount, null);
+    assert.equal((await request(baseUrl, "/api/exchange-rates")).status, 200);
+    assert.equal(database.rates.length, 4);
+  }, database as unknown as MemoryDatabase);
 });
 
 function compensation(overrides: Partial<CompensationInput> = {}): CompensationInput {
@@ -680,10 +776,10 @@ test("calculates configured payroll components across supported frequencies and 
     "USD",
     { startDate: "2026-01-01", endDate: "2026-01-31", frequency: "monthly" }
   );
-  assert.equal(monthly.grossEarnings, 5500);
-  assert.equal(monthly.totalDeductions, 500);
-  assert.equal(monthly.employerContributions, 165);
-  assert.equal(monthly.netAmount, 5000);
+  assert.equal(monthly.grossEarnings, "5500.00");
+  assert.equal(monthly.totalDeductions, "500.00");
+  assert.equal(monthly.employerContributions, "165.00");
+  assert.equal(monthly.netAmount, "5000.00");
 
   const frequencyResults = (["semi_monthly", "biweekly", "weekly"] as const).map(frequency =>
     calculatePayroll([base], 5000, "USD", {
@@ -692,10 +788,21 @@ test("calculates configured payroll components across supported frequencies and 
       frequency
     }).grossEarnings
   );
-  assert.deepEqual(frequencyResults, [2500, 2307.69, 1153.85]);
+  assert.deepEqual(frequencyResults, ["2500.00", "2307.69", "1153.85"]);
   assert.equal(calculatePayroll([compensation({ currencyCode: "JPY" })], 5000, "JPY", {
     startDate: "2026-01-01", endDate: "2026-01-31", frequency: "monthly"
-  }).grossEarnings, 5000);
+  }).grossEarnings, "5000");
+});
+
+test("keeps high-value payroll arithmetic exact beyond JavaScript safe integer precision", () => {
+  const exact = calculatePayroll(
+    [compensation({ amount: "900719925474.09" })],
+    "900719925474.09",
+    "USD",
+    { startDate: "2026-01-01", endDate: "2026-01-31", frequency: "monthly" }
+  );
+  assert.equal(exact.grossEarnings, "900719925474.09");
+  assert.equal(exact.netAmount, "900719925474.09");
 });
 
 test("blocks unreviewed statutory rules, currency mismatches, and negative net pay", () => {
@@ -763,9 +870,9 @@ test("runs ordered SQL migrations once and records legacy-safe payroll schema", 
   await runMigrations(database as unknown as Parameters<typeof runMigrations>[0]);
   await runMigrations(database as unknown as Parameters<typeof runMigrations>[0]);
 
-  assert.deepEqual([...applied].sort(), ["000_core", "001_employee_payroll"]);
+  assert.deepEqual([...applied].sort(), ["000_core", "001_employee_payroll", "002_currency_and_exchange_rates"]);
   assert.equal(releases, 2);
-  assert.equal(statements.filter(statement => statement === "COMMIT").length, 2);
+  assert.equal(statements.filter(statement => statement === "COMMIT").length, 3);
   const payrollMigration = statements.find(statement => statement.includes("INSERT INTO employee_compensation_components")) ?? "";
   assert.match(payrollMigration, /WHERE NOT EXISTS/i);
   assert.match(payrollMigration, /CURRENT_DATE/i);
@@ -866,9 +973,9 @@ test("creates payroll periods, snapshots compensation, requires statutory review
     assert.equal(calculation.status, 200);
     const calculated = await calculation.json() as { items: Row[]; status: string };
     assert.equal(calculated.items.length, 1);
-    assert.equal(calculated.items[0].grossEarnings, 5500);
-    assert.equal(calculated.items[0].totalDeductions, 500);
-    assert.equal(calculated.items[0].netAmount, 5000);
+    assert.equal(calculated.items[0].grossEarnings, "5500.00");
+    assert.equal(calculated.items[0].totalDeductions, "500.00");
+    assert.equal(calculated.items[0].netAmount, "5000.00");
 
     const submission = await request(baseUrl, `/api/payroll/periods/${period.id}/submit`, "POST", {
       actorName: "Payroll preparer",
@@ -891,6 +998,6 @@ test("creates payroll periods, snapshots compensation, requires statutory review
     assert.equal(history.status, 200);
     const records = await history.json() as Row[];
     assert.equal(records.length, 1);
-    assert.equal(records[0].netTotal, 5000);
+    assert.equal(records[0].netTotal, "5000");
   }, database);
 });

@@ -1,6 +1,8 @@
+export type MoneyValue = number | string;
+
 export type Employee = {
   id: string; name: string; role: string; initials: string;
-  salary: number; status: "Paid" | "Pending"; department: string;
+  salary: number | string; status: "Paid" | "Pending"; department: string;
   countryCode?: string | null;
   legalEntityId?: string | null;
   legalEntityName?: string | null;
@@ -13,7 +15,7 @@ export type Employee = {
 };
 export type Expense = {
   id: string; title: string; category: string; date: string;
-  amount: number; status: "Approved" | "Pending" | "Rejected";
+  amount: number | string; currencyCode?: string; status: "Approved" | "Pending" | "Rejected";
   employeeId?: string | null; employeeName?: string | null;
 };
 
@@ -40,7 +42,7 @@ export type CompensationComponent = {
   name: string;
   componentType: "earning" | "deduction" | "employer_contribution";
   calculationMethod: "fixed" | "percentage";
-  amount: number;
+  amount: number | string;
   percentageBasis: "base_salary" | "gross_earnings" | null;
   currencyCode: string;
   frequency: CompensationFrequency;
@@ -69,8 +71,8 @@ export type PayrollItemComponent = {
   code: string;
   name: string;
   componentType: "earning" | "deduction" | "employer_contribution";
-  configuredAmount: number;
-  calculatedAmount: number;
+  configuredAmount: number | string;
+  calculatedAmount: number | string;
   currencyCode: string;
   isStatutory: boolean;
   sourceUrl: string | null;
@@ -83,10 +85,10 @@ export type PayrollItem = {
   employeeName: string;
   countryCode: string | null;
   currencyCode: string;
-  grossEarnings: number;
-  totalDeductions: number;
-  employerContributions: number;
-  netAmount: number;
+  grossEarnings: number | string;
+  totalDeductions: number | string;
+  employerContributions: number | string;
+  netAmount: number | string;
   components: PayrollItemComponent[];
 };
 export type PayrollPeriod = {
@@ -109,7 +111,30 @@ export type PayrollPeriod = {
   items?: PayrollItem[];
   approvals?: PayrollApproval[];
   employeeCount?: number;
-  grossTotal?: number;
-  deductionsTotal?: number;
-  netTotal?: number;
+  grossTotal?: number | string;
+  deductionsTotal?: number | string;
+  netTotal?: number | string;
+};
+
+export type ExchangeRate = {
+  id: string;
+  fromCurrency: string;
+  toCurrency: string;
+  rate: string;
+  effectiveFrom: string;
+  rateType: "demo" | "verified";
+  sourceName: string;
+  sourceUrl: string | null;
+  notes: string | null;
+  createdAt: string;
+};
+
+export type ReportingConversion = {
+  id: string;
+  amount: string | null;
+  currencyCode: string;
+  rate: string | null;
+  rateType: "demo" | "verified" | "identity" | null;
+  effectiveFrom: string | null;
+  sources: string[];
 };

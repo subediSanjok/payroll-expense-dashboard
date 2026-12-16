@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Router, type Request, type RequestHandler, type Response } from "express";
 import type { Pool } from "pg";
+import { isSupportedCurrencyCode } from "./currency-utils.js";
 
 type QueryDatabase = Pick<Pool, "query">;
 
@@ -24,7 +25,7 @@ function readLegalEntity(value: unknown) {
   const countryCode = text(value.countryCode)?.toUpperCase();
   const currencyCode = text(value.currencyCode)?.toUpperCase();
   const timezone = text(value.timezone) ?? "UTC";
-  if (!name || !countryCode || !/^[A-Z]{2}$/.test(countryCode) || !currencyCode || !/^[A-Z]{3}$/.test(currencyCode)) return null;
+  if (!name || !countryCode || !/^[A-Z]{2}$/.test(countryCode) || !currencyCode || !isSupportedCurrencyCode(currencyCode)) return null;
   try {
     new Intl.DateTimeFormat("en", { timeZone: timezone });
   } catch {

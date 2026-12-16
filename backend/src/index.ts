@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import { initializeDatabase, pool } from "./db.js";
+import { createCurrencyRouter } from "./currency-routes.js";
+import { isSupportedCurrencyCode } from "./currency-utils.js";
 import { createOrganizationRouter } from "./organization-routes.js";
 import { createPayrollRouter } from "./payroll-routes.js";
 
@@ -19,6 +21,7 @@ export function createApp(database: ApiDatabase = pool) {
   const app = express();
   app.use(cors({ origin: corsOrigins }));
   app.use(express.json());
+  app.use("/api", createCurrencyRouter(database));
   app.use("/api", createOrganizationRouter(database));
   app.use("/api", createPayrollRouter(database));
 
@@ -120,7 +123,7 @@ export function createApp(database: ApiDatabase = pool) {
         );
         if (!result.rowCount) return null;
         const salaryChanged =
-          Number(existing.rows[0].salary) !== employee.salary ||
+          String(existing.rows[0].salary) !== employee.salary ||
           String(existing.rows[0].salary_currency ?? "USD").trim() !== currencyCode;
         if (salaryChanged) {
           await saveBaseSalary(client, req.params.id, employee.salary, currencyCode, employee.salaryEffectiveFrom);
@@ -166,7 +169,7 @@ export function createApp(database: ApiDatabase = pool) {
   app.get("/api/expenses", async (_req, res, next) => {
     try {
       const result = await database.query(`
-        SELECT e.id, e.title, e.category, e.date::text AS date, e.amount, e.status,
+        SELECT e.id, e.title, e.category, e.date::text AS date, e.amount, e.currency_code, e.status,
                e.employee_id, emp.name AS employee_name
         FROM expenses e
         LEFT JOIN employees emp ON emp.id = e.employee_id
@@ -186,10 +189,10 @@ export function createApp(database: ApiDatabase = pool) {
         return;
       }
       await database.query(
-        `INSERT INTO expenses (id, title, category, date, amount, status, employee_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO expenses (id, title, category, date, amount, currency_code, status, employee_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING *`,
-        [expense.id, expense.title, expense.category, expense.date, expense.amount, expense.status, expense.employeeId]
+        [expense.id, expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.status, expense.employeeId]
       );
       const saved = await getExpenseById(database, expense.id);
       res.status(201).json(saved);
@@ -226,10 +229,10 @@ export function createApp(database: ApiDatabase = pool) {
       }
       const result = await database.query(
         `UPDATE expenses
-         SET title = $1, category = $2, date = $3, amount = $4, status = $5, employee_id = $6
-         WHERE id = $7
+         SET title = $1, category = $2, date = $3, amount = $4, currency_code = $5, status = $6, employee_id = $7
+         WHERE id = $8
          RETURNING *`,
-        [expense.title, expense.category, expense.date, expense.amount, expense.status, expense.employeeId, req.params.id]
+        [expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.status, expense.employeeId, req.params.id]
       );
       if (result.rowCount === 0) {
         res.status(404).json({ message: "Expense not found" });
@@ -327,7 +330,7 @@ async function resolveEmployeeOrganization(
 async function saveBaseSalary(
   client: Pick<PoolClient, "query">,
   employeeId: string,
-  salary: number,
+  salary: string,
   currencyCode: string,
   effectiveFrom: string
 ) {
@@ -382,6 +385,8 @@ function readEmployee(value: unknown, includeId: boolean) {
   const rawDepartmentId = value.departmentId == null || value.departmentId === "" ? null : requiredText(value.departmentId);
   const employmentStatus = value.employmentStatus ?? "active";
   const salaryCurrency = requiredText(value.salaryCurrency)?.toUpperCase() ?? "USD";
+  const salaryRaw = typeof value.salary === "number" || typeof value.salary === "string" ? String(value.salary) : "";
+  const salary = /^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(salaryRaw) ? salaryRaw : null;
   const startDate = value.startDate == null || value.startDate === "" ? null : value.startDate;
   const endDate = value.endDate == null || value.endDate === "" ? null : value.endDate;
   const salaryEffectiveFrom = value.salaryEffectiveFrom == null || value.salaryEffectiveFrom === ""
@@ -389,13 +394,13 @@ function readEmployee(value: unknown, includeId: boolean) {
     : value.salaryEffectiveFrom;
   if (
     (includeId && !id) || !name || !role || !initials || !department ||
-    typeof value.salary !== "number" || !Number.isFinite(value.salary) || value.salary < 0 ||
+    salary === null ||
     typeof status !== "string" || !["Paid", "Pending"].includes(status) ||
     (rawCountryCode !== null && (!rawCountryCode || !/^[A-Z]{2}$/.test(rawCountryCode))) ||
     (value.legalEntityId != null && value.legalEntityId !== "" && !rawLegalEntityId) ||
     (value.departmentId != null && value.departmentId !== "" && !rawDepartmentId) ||
     typeof employmentStatus !== "string" || !["active", "inactive"].includes(employmentStatus) ||
-    !/^[A-Z]{3}$/.test(salaryCurrency) ||
+    !isSupportedCurrencyCode(salaryCurrency) ||
     (startDate !== null && !validDate(startDate)) ||
     (endDate !== null && !validDate(endDate)) ||
     (startDate !== null && endDate !== null && endDate < startDate) ||
@@ -406,7 +411,7 @@ function readEmployee(value: unknown, includeId: boolean) {
     name,
     role,
     initials,
-    salary: value.salary,
+    salary,
     status,
     department,
     countryCode: rawCountryCode ?? null,
@@ -434,13 +439,19 @@ function readExpense(value: unknown, includeId: boolean) {
   const status = includeId ? value.status ?? "Pending" : value.status;
   const rawEmployeeId = value.employeeId;
   const employeeId = rawEmployeeId == null || rawEmployeeId === "" ? null : requiredText(rawEmployeeId);
+  const currencyCode = requiredText(value.currencyCode)?.toUpperCase() ?? "USD";
+  const amountValue = typeof value.amount === "number" || typeof value.amount === "string"
+    ? String(value.amount)
+    : "";
+  const amount = /^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(amountValue) ? amountValue : null;
   if (
     (includeId && !id) || !title || !category || !validDate(value.date) ||
-    typeof value.amount !== "number" || !Number.isFinite(value.amount) || value.amount < 0 ||
+    amount === null ||
     typeof status !== "string" || !["Approved", "Pending", "Rejected"].includes(status) ||
+    !isSupportedCurrencyCode(currencyCode) ||
     (rawEmployeeId != null && rawEmployeeId !== "" && !employeeId)
   ) return null;
-  return { id, title, category, date: value.date, amount: value.amount, status, employeeId: employeeId ?? null };
+  return { id, title, category, date: value.date, amount, currencyCode, status, employeeId: employeeId ?? null };
 }
 
 function normalizeEmployee(row: Record<string, unknown>) {
@@ -449,7 +460,7 @@ function normalizeEmployee(row: Record<string, unknown>) {
     name: row.name,
     role: row.role,
     initials: row.initials,
-    salary: Number(row.salary),
+    salary: String(row.salary),
     status: row.status,
     department: row.department_name ?? row.department,
     countryCode: row.resolved_country_code == null
@@ -470,7 +481,8 @@ function normalizeExpense(row: Record<string, unknown>) {
   return {
     ...row,
     date,
-    amount: Number(row.amount),
+    amount: String(row.amount),
+    currencyCode: row.currency_code == null ? "USD" : String(row.currency_code).trim(),
     employeeId: row.employee_id ?? row.employeeId ?? null,
     employeeName: row.employee_name ?? row.employeeName ?? null
   };
@@ -478,7 +490,7 @@ function normalizeExpense(row: Record<string, unknown>) {
 
 async function getExpenseById(database: ApiDatabase, id: string) {
   const result = await database.query(`
-    SELECT e.id, e.title, e.category, e.date::text AS date, e.amount, e.status,
+    SELECT e.id, e.title, e.category, e.date::text AS date, e.amount, e.currency_code, e.status,
            e.employee_id, emp.name AS employee_name
     FROM expenses e
     LEFT JOIN employees emp ON emp.id = e.employee_id

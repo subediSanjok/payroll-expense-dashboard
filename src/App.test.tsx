@@ -12,6 +12,11 @@ jest.mock("./api", () => ({
     getExpenses: jest.fn(),
     getLegalEntities: jest.fn(),
     getDepartments: jest.fn(),
+    getExchangeRates: jest.fn(),
+    getReportingCurrency: jest.fn(),
+    updateReportingCurrency: jest.fn(),
+    createExchangeRate: jest.fn(),
+    convertForReporting: jest.fn(),
     getCompensationComponents: jest.fn(),
     getPayrollPeriods: jest.fn(),
     getPayrollHistory: jest.fn()
@@ -53,6 +58,17 @@ beforeEach(() => {
   (api.getExpenses as jest.Mock).mockResolvedValue([expense]);
   (api.getLegalEntities as jest.Mock).mockResolvedValue([]);
   (api.getDepartments as jest.Mock).mockResolvedValue([]);
+  (api.getExchangeRates as jest.Mock).mockResolvedValue([]);
+  (api.getReportingCurrency as jest.Mock).mockResolvedValue({ currencyCode: "USD" });
+  (api.updateReportingCurrency as jest.Mock).mockImplementation(async currencyCode => ({ currencyCode }));
+  (api.createExchangeRate as jest.Mock).mockImplementation(async rate => ({ id: "FX-1", ...rate, createdAt: "" }));
+  (api.convertForReporting as jest.Mock).mockImplementation(async (items: Array<{ id: string; amount: number | string; effectiveDate: string }>) => ({
+    currencyCode: "USD",
+    items: items.map(item => ({
+      id: item.id, amount: String(item.amount), currencyCode: "USD",
+      rate: "1", rateType: "identity", effectiveFrom: item.effectiveDate, sources: []
+    }))
+  }));
   (api.getCompensationComponents as jest.Mock).mockResolvedValue([]);
   (api.getPayrollPeriods as jest.Mock).mockResolvedValue([]);
   (api.getPayrollHistory as jest.Mock).mockResolvedValue([]);

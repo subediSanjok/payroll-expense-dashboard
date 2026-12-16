@@ -1,7 +1,12 @@
+import { Decimal } from "decimal.js";
+
+Decimal.set({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
+
 export type PayrollFrequency = "monthly" | "semi_monthly" | "biweekly" | "weekly" | "custom";
 export type CompensationFrequency = "monthly" | "one_time";
 export type CompensationType = "earning" | "deduction" | "employer_contribution";
 export type CalculationMethod = "fixed" | "percentage";
+export type MoneyValue = number | string;
 
 export type CompensationInput = {
   id: string;
@@ -9,7 +14,7 @@ export type CompensationInput = {
   name: string;
   componentType: CompensationType;
   calculationMethod: CalculationMethod;
-  amount: number;
+  amount: MoneyValue;
   percentageBasis: "base_salary" | "gross_earnings" | null;
   currencyCode: string;
   frequency: CompensationFrequency;
@@ -29,13 +34,13 @@ export type PayrollWindow = {
   frequency: PayrollFrequency;
 };
 
-export type CalculatedComponent = CompensationInput & { calculatedAmount: number };
+export type CalculatedComponent = CompensationInput & { calculatedAmount: string };
 
 export type PayrollCalculation = {
-  grossEarnings: number;
-  totalDeductions: number;
-  employerContributions: number;
-  netAmount: number;
+  grossEarnings: string;
+  totalDeductions: string;
+  employerContributions: string;
+  netAmount: string;
   components: CalculatedComponent[];
 };
 
@@ -54,11 +59,12 @@ function daysBetweenInclusive(startDate: string, endDate: string) {
 
 function periodFactor(window: PayrollWindow) {
   switch (window.frequency) {
-    case "monthly": return 1;
-    case "semi_monthly": return 0.5;
-    case "biweekly": return 12 / 26;
-    case "weekly": return 12 / 52;
-    case "custom": return daysBetweenInclusive(window.startDate, window.endDate) * 12 / 365;
+    case "monthly": return new Decimal(1);
+    case "semi_monthly": return new Decimal(0.5);
+    case "biweekly": return new Decimal(12).div(26);
+    case "weekly": return new Decimal(12).div(52);
+    case "custom":
+      return new Decimal(daysBetweenInclusive(window.startDate, window.endDate)).mul(12).div(365);
   }
 }
 
@@ -67,21 +73,21 @@ function activePeriodRatio(component: CompensationInput, window: PayrollWindow) 
   const activeEnd = component.effectiveTo && component.effectiveTo < window.endDate
     ? component.effectiveTo
     : window.endDate;
-  return daysBetweenInclusive(activeStart, activeEnd) / daysBetweenInclusive(window.startDate, window.endDate);
+  return new Decimal(daysBetweenInclusive(activeStart, activeEnd))
+    .div(daysBetweenInclusive(window.startDate, window.endDate));
 }
 
 function currencyDigits(currencyCode: string) {
   try {
-    return new Intl.NumberFormat("en", { style: "currency", currency: currencyCode }).resolvedOptions().maximumFractionDigits ?? 2;
+    return new Intl.NumberFormat("en", { style: "currency", currency: currencyCode })
+      .resolvedOptions().maximumFractionDigits ?? 2;
   } catch {
     throw new PayrollConfigurationError(`Unsupported currency code: ${currencyCode}`);
   }
 }
 
-function roundCurrency(amount: number, currencyCode: string) {
-  const digits = currencyDigits(currencyCode);
-  const factor = 10 ** digits;
-  return Math.round((amount + Number.EPSILON) * factor) / factor;
+function roundCurrency(amount: Decimal.Instance, currencyCode: string) {
+  return amount.toDecimalPlaces(currencyDigits(currencyCode), Decimal.ROUND_HALF_UP);
 }
 
 function isEffective(component: CompensationInput, window: PayrollWindow) {
@@ -92,23 +98,25 @@ function isEffective(component: CompensationInput, window: PayrollWindow) {
 function amountFor(
   component: CompensationInput,
   window: PayrollWindow,
-  baseSalary: number,
-  grossEarnings: number
+  baseSalary: Decimal.Instance,
+  grossEarnings: Decimal.Instance
 ) {
   if (component.frequency === "one_time") {
-    if (component.effectiveFrom < window.startDate || component.effectiveFrom > window.endDate) return 0;
-    return component.amount;
+    if (component.effectiveFrom < window.startDate || component.effectiveFrom > window.endDate) return new Decimal(0);
+    return new Decimal(component.amount);
   }
   if (component.calculationMethod === "fixed") {
-    return component.amount * periodFactor(window) * activePeriodRatio(component, window);
+    return new Decimal(component.amount)
+      .mul(periodFactor(window))
+      .mul(activePeriodRatio(component, window));
   }
   const basis = component.percentageBasis === "base_salary" ? baseSalary : grossEarnings;
-  return basis * component.amount / 100 * activePeriodRatio(component, window);
+  return basis.mul(component.amount).div(100).mul(activePeriodRatio(component, window));
 }
 
 export function calculatePayroll(
   compensation: CompensationInput[],
-  baseSalary: number,
+  baseSalary: MoneyValue,
   currencyCode: string,
   window: PayrollWindow
 ): PayrollCalculation {
@@ -133,71 +141,75 @@ export function calculatePayroll(
 
   const baseComponent = active.find(component => component.code === "BASE_SALARY");
   const periodBaseSalary = baseComponent
-    ? amountFor(baseComponent, window, baseSalary, 0)
-    : roundCurrency(baseSalary * periodFactor(window), currencyCode);
+    ? amountFor(baseComponent, window, new Decimal(baseSalary), new Decimal(0))
+    : new Decimal(baseSalary).mul(periodFactor(window));
 
   const earnings = active.filter(component => component.componentType === "earning" && component.code !== "BASE_SALARY");
-  const earningAmounts = new Map<string, number>();
+  const earningAmounts = new Map<string, Decimal>();
   let fixedGross = periodBaseSalary;
   for (const component of earnings.filter(item => item.calculationMethod === "fixed")) {
     const amount = amountFor(component, window, periodBaseSalary, fixedGross);
     earningAmounts.set(component.id, amount);
-    fixedGross += amount;
+    fixedGross = fixedGross.plus(amount);
   }
   let grossEarnings = fixedGross;
   for (const component of earnings.filter(item => item.calculationMethod === "percentage")) {
     const amount = amountFor(component, window, periodBaseSalary, fixedGross);
     earningAmounts.set(component.id, amount);
-    grossEarnings += amount;
+    grossEarnings = grossEarnings.plus(amount);
   }
   grossEarnings = roundCurrency(grossEarnings, currencyCode);
 
   const calculatedComponents: CalculatedComponent[] = [];
   if (baseComponent) {
-    calculatedComponents.push({ ...baseComponent, calculatedAmount: roundCurrency(periodBaseSalary, currencyCode) });
+    calculatedComponents.push({
+      ...baseComponent,
+      calculatedAmount: roundCurrency(periodBaseSalary, currencyCode).toFixed(currencyDigits(currencyCode))
+    });
   }
   for (const component of earnings) {
     calculatedComponents.push({
       ...component,
-      calculatedAmount: roundCurrency(earningAmounts.get(component.id) ?? 0, currencyCode)
+      calculatedAmount: roundCurrency(earningAmounts.get(component.id) ?? new Decimal(0), currencyCode)
+        .toFixed(currencyDigits(currencyCode))
     });
   }
 
   const deductions = active.filter(component => component.componentType === "deduction");
-  let totalDeductions = 0;
-  for (const component of deductions.filter(item => item.calculationMethod === "fixed")) {
-    totalDeductions += amountFor(component, window, periodBaseSalary, grossEarnings);
-  }
-  for (const component of deductions.filter(item => item.calculationMethod === "percentage")) {
-    totalDeductions += amountFor(component, window, periodBaseSalary, grossEarnings);
-  }
+  let totalDeductions = new Decimal(0);
   for (const component of deductions) {
+    const amount = amountFor(component, window, periodBaseSalary, grossEarnings);
+    totalDeductions = totalDeductions.plus(amount);
     calculatedComponents.push({
       ...component,
-      calculatedAmount: roundCurrency(amountFor(component, window, periodBaseSalary, grossEarnings), currencyCode)
+      calculatedAmount: roundCurrency(amount, currencyCode).toFixed(currencyDigits(currencyCode))
     });
   }
   totalDeductions = roundCurrency(totalDeductions, currencyCode);
 
   const contributions = active.filter(component => component.componentType === "employer_contribution");
-  let employerContributions = 0;
+  let employerContributions = new Decimal(0);
   for (const component of contributions) {
     const calculatedAmount = roundCurrency(amountFor(component, window, periodBaseSalary, grossEarnings), currencyCode);
-    employerContributions += calculatedAmount;
-    calculatedComponents.push({ ...component, calculatedAmount });
+    employerContributions = employerContributions.plus(calculatedAmount);
+    calculatedComponents.push({
+      ...component,
+      calculatedAmount: calculatedAmount.toFixed(currencyDigits(currencyCode))
+    });
   }
   employerContributions = roundCurrency(employerContributions, currencyCode);
 
-  const netAmount = roundCurrency(grossEarnings - totalDeductions, currencyCode);
-  if (netAmount < 0) {
+  const netAmount = roundCurrency(grossEarnings.minus(totalDeductions), currencyCode);
+  if (netAmount.isNegative()) {
     throw new PayrollConfigurationError("Configured deductions exceed gross earnings. Review the compensation components before calculating this period.");
   }
 
+  const digits = currencyDigits(currencyCode);
   return {
-    grossEarnings,
-    totalDeductions,
-    employerContributions,
-    netAmount,
+    grossEarnings: grossEarnings.toFixed(digits),
+    totalDeductions: totalDeductions.toFixed(digits),
+    employerContributions: employerContributions.toFixed(digits),
+    netAmount: netAmount.toFixed(digits),
     components: calculatedComponents
   };
 }

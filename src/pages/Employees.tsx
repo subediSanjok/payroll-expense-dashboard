@@ -189,7 +189,7 @@ export default function Employees() {
                 </select>
               </label>
               <label>Country code<input maxLength={2} placeholder="e.g. US" value={form.countryCode ?? ""} onChange={e => setForm({ ...form, countryCode: e.target.value.toUpperCase() })} /></label>
-              <label>Monthly base salary<input required type="number" min="0" step="0.01" value={form.salary} onChange={e => setForm({ ...form, salary: Number(e.target.value) })} /></label>
+              <label>Monthly base salary<input required type="number" min="0" step="0.0001" value={form.salary} onChange={e => setForm({ ...form, salary: e.target.value })} /></label>
               <label>Salary currency<input required maxLength={3} disabled={Boolean(selectedEntity)} value={form.salaryCurrency ?? "USD"} onChange={e => setForm({ ...form, salaryCurrency: e.target.value.toUpperCase() })} /></label>
               <label>Salary effective from<input required type="date" value={form.salaryEffectiveFrom ?? today} onChange={e => setForm({ ...form, salaryEffectiveFrom: e.target.value })} /></label>
               <label>Employment status<select value={form.employmentStatus ?? "active"} onChange={e => setForm({ ...form, employmentStatus: e.target.value as Employee["employmentStatus"] })}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>

@@ -16,7 +16,7 @@ function blankForm(currencyCode: string): ComponentForm {
     name: "",
     componentType: "earning",
     calculationMethod: "fixed",
-    amount: 0,
+    amount: "0",
     percentageBasis: null,
     currencyCode,
     frequency: "monthly",
@@ -188,7 +188,7 @@ export default function Compensation() {
               <label>Name<input required value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
               <label>Type<select value={form.componentType} onChange={event => setForm({ ...form, componentType: event.target.value as ComponentForm["componentType"] })}><option value="earning">Earning</option><option value="deduction">Deduction</option><option value="employer_contribution">Employer contribution</option></select></label>
               <label>Calculation<select value={form.calculationMethod} onChange={event => setForm({ ...form, calculationMethod: event.target.value as ComponentForm["calculationMethod"], percentageBasis: event.target.value === "percentage" ? "base_salary" : null })}><option value="fixed">Fixed</option><option value="percentage">Percentage</option></select></label>
-              <label>{form.calculationMethod === "percentage" ? "Rate (%)" : `Amount (${form.currencyCode})`}<input required type="number" min="0" max={form.calculationMethod === "percentage" ? 100 : undefined} step="0.01" value={form.amount} onChange={event => setForm({ ...form, amount: Number(event.target.value) })} /></label>
+              <label>{form.calculationMethod === "percentage" ? "Rate (%)" : `Amount (${form.currencyCode})`}<input required type="number" min="0" max={form.calculationMethod === "percentage" ? 100 : undefined} step="0.0001" value={form.amount} onChange={event => setForm({ ...form, amount: event.target.value })} /></label>
               {form.calculationMethod === "percentage" && <label>Percentage basis<select value={form.percentageBasis ?? "base_salary"} onChange={event => setForm({ ...form, percentageBasis: event.target.value as ComponentForm["percentageBasis"] })}><option value="base_salary">Base salary</option><option value="gross_earnings">Gross earnings</option></select></label>}
               <label>Frequency<select value={form.frequency} onChange={event => setForm({ ...form, frequency: event.target.value as ComponentForm["frequency"] })}><option value="monthly">Monthly</option><option value="one_time">One-time</option></select></label>
               <label>Effective from<input required type="date" value={form.effectiveFrom} onChange={event => setForm({ ...form, effectiveFrom: event.target.value })} /></label>

@@ -26,7 +26,7 @@ export function buildOverviewCsv(employees: Employee[], expenses: Expense[]): st
       expense.category,
       expense.date,
       expense.amount,
-      "USD",
+      expense.currencyCode ?? "USD",
       expense.status
     ])
   ];

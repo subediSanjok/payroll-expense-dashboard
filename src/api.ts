@@ -3,8 +3,10 @@ import type {
   Department,
   Employee,
   Expense,
+  ExchangeRate,
   LegalEntity,
-  PayrollPeriod
+  PayrollPeriod,
+  ReportingConversion
 } from "./types";
 
 const configuredApiUrl = typeof __API_URL__ === "undefined" ? "" : __API_URL__;
@@ -40,6 +42,18 @@ export const api = {
   getDepartments: () => request<Department[]>("/api/departments"),
   createDepartment: (department: Pick<Department, "name" | "legalEntityId">) =>
     request<Department>("/api/departments", { method: "POST", body: JSON.stringify(department) }),
+  getReportingCurrency: () => request<{ currencyCode: string }>("/api/reporting-currency"),
+  updateReportingCurrency: (currencyCode: string) =>
+    request<{ currencyCode: string }>("/api/reporting-currency", {
+      method: "PUT", body: JSON.stringify({ currencyCode })
+    }),
+  getExchangeRates: () => request<ExchangeRate[]>("/api/exchange-rates"),
+  createExchangeRate: (rate: Omit<ExchangeRate, "id" | "createdAt">) =>
+    request<ExchangeRate>("/api/exchange-rates", { method: "POST", body: JSON.stringify(rate) }),
+  convertForReporting: (items: Array<{ id: string; amount: number | string; currencyCode: string; effectiveDate: string }>) =>
+    request<{ currencyCode: string; items: ReportingConversion[] }>("/api/reporting-conversions", {
+      method: "POST", body: JSON.stringify({ items })
+    }),
   getCompensationComponents: (employeeId: string) =>
     request<CompensationComponent[]>(`/api/employees/${employeeId}/compensation-components`),
   createCompensationComponent: (employeeId: string, component: Omit<CompensationComponent, "id" | "employeeId" | "reviewedBy" | "status">) =>

@@ -61,6 +61,7 @@ it("keeps the expense form open when creating an expense fails", async () => {
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "New expense" } });
   fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Travel" } });
   fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "35" } });
+  fireEvent.change(screen.getByLabelText("Currency code"), { target: { value: "EUR" } });
   fireEvent.click(screen.getByRole("button", { name: "Save expense" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Expense ID already exists");
@@ -79,6 +80,7 @@ it("creates, edits, and deletes an expense using backend-confirmed results", asy
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "New travel" } });
   fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Travel" } });
   fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "35" } });
+  fireEvent.change(screen.getByLabelText("Currency code"), { target: { value: "EUR" } });
   fireEvent.click(screen.getByRole("button", { name: "Save expense" }));
   await screen.findByText("New travel");
 
@@ -90,6 +92,7 @@ it("creates, edits, and deletes an expense using backend-confirmed results", asy
   const createdId = (api.createExpense as jest.Mock).mock.calls[0][0].id;
   fireEvent.click(screen.getByRole("button", { name: "Delete Client travel" }));
   await waitForElementToBeRemoved(() => screen.queryByText("Client travel"));
-  expect(api.updateExpense).toHaveBeenCalledWith(createdId, expect.objectContaining({ title: "Client travel" }));
+  expect(api.createExpense).toHaveBeenCalledWith(expect.objectContaining({ amount: "35", currencyCode: "EUR" }));
+  expect(api.updateExpense).toHaveBeenCalledWith(createdId, expect.objectContaining({ title: "Client travel", currencyCode: "EUR" }));
   expect(api.deleteExpense).toHaveBeenCalledWith(createdId);
 });

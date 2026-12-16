@@ -18,7 +18,8 @@ const emptyExpense: Expense = {
   title: "",
   category: "",
   date: new Date().toISOString().slice(0, 10),
-  amount: 0,
+  amount: "0",
+  currencyCode: "USD",
   status: "Pending",
   employeeId: null
 };
@@ -105,7 +106,7 @@ export default function Expenses() {
                   <td>{item.category}</td>
                   <td>{item.employeeName ?? "—"}</td>
                   <td>{new Date(`${item.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</td>
-                  <td className="amount">{formatCurrency(item.amount)}</td>
+                  <td className="amount">{formatCurrency(item.amount, item.currencyCode ?? "USD")}</td>
                   <td><StatusPill status={item.status} /></td>
                   <td>
                     <div className="row-actions">
@@ -137,7 +138,8 @@ export default function Expenses() {
               <label>Category<input required value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} /></label>
               <label>Employee<select value={form.employeeId ?? ""} onChange={e => setForm({ ...form, employeeId: e.target.value || null })}><option value="">No employee</option>{employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select></label>
               <label>Date<input required type="date" value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} /></label>
-              <label>Amount<input required type="number" min="0" step="0.01" value={form.amount} onChange={e => setForm({ ...form, amount: Number(e.target.value) })} /></label>
+              <label>Amount<input required type="number" min="0" step="0.0001" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></label>
+              <label>Currency code<input required maxLength={3} minLength={3} value={form.currencyCode ?? "USD"} onChange={e => setForm({ ...form, currencyCode: e.target.value.toUpperCase() })} /></label>
               <label>Status<select value={form.status} onChange={e => setForm({ ...form, status: e.target.value as Expense["status"] })}><option>Pending</option><option>Approved</option><option>Rejected</option></select></label>
             </div>
             <div className="modal-actions"><button type="button" className="cancel-button" onClick={closeModal}>Cancel</button><button type="submit" className="primary-button">Save expense</button></div>

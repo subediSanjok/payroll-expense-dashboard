@@ -10,7 +10,8 @@ import Overview from "./Overview";
 jest.mock("../api", () => ({
   api: {
     getEmployees: jest.fn(),
-    getExpenses: jest.fn()
+    getExpenses: jest.fn(),
+    convertForReporting: jest.fn()
   }
 }));
 
@@ -25,6 +26,13 @@ beforeEach(() => {
     { id: "EXP-002", title: "License", category: "Software", date: "2026-12-02", amount: 25, status: "Pending" },
     { id: "EXP-003", title: "Stationery", category: "Office", date: "2026-12-03", amount: 25, status: "Approved" }
   ]);
+  (api.convertForReporting as jest.Mock).mockImplementation(async (items: Array<{ id: string; amount: number | string; effectiveDate: string }>) => ({
+    currencyCode: "USD",
+    items: items.map(item => ({
+      id: item.id, amount: String(item.amount), currencyCode: "USD",
+      rate: "1", rateType: "identity", effectiveFrom: item.effectiveDate, sources: []
+    }))
+  }));
 });
 
 it("renders expense breakdown from current data and downloads a CSV report", async () => {
@@ -46,4 +54,25 @@ it("renders expense breakdown from current data and downloads a CSV report", asy
   clickLink.mockRestore();
   delete (URL as { createObjectURL?: typeof URL.createObjectURL }).createObjectURL;
   delete (URL as { revokeObjectURL?: typeof URL.revokeObjectURL }).revokeObjectURL;
+});
+
+it("withholds a reporting total when a transaction has no effective exchange rate", async () => {
+  (api.convertForReporting as jest.Mock).mockImplementation(async (items: Array<{ id: string; amount: number | string; effectiveDate: string }>) => ({
+    currencyCode: "EUR",
+    items: items.map(item => ({
+      id: item.id,
+      amount: item.id === "EXP-002" ? null : String(item.amount),
+      currencyCode: "EUR",
+      rate: item.id === "EXP-002" ? null : "1",
+      rateType: item.id === "EXP-002" ? null : "demo",
+      effectiveFrom: item.effectiveDate,
+      sources: []
+    }))
+  }));
+  const store = configureStore({ reducer: { payroll: payrollReducer, expenses: expensesReducer } });
+  render(<Provider store={store}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Overview /></MemoryRouter></Provider>);
+
+  expect(await screen.findByText(/A dated exchange rate is missing/)).toBeInTheDocument();
+  expect(screen.getAllByText("Rate unavailable")).toHaveLength(2);
+  expect(screen.getByText(/demo exchange rates/)).toBeInTheDocument();
 });

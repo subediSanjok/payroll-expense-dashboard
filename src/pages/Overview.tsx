@@ -1,14 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import Decimal from "decimal.js";
 import { ArrowRight, ArrowUpRight, Clock3, Download, ReceiptText, UsersRound, Wallet } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAppDispatch, useAppSelector } from "../app/hooks";
+import { api } from "../api";
 import { useReportingPeriod } from "../app/ReportingPeriodContext";
 import { fetchEmployees } from "../features/payroll/payrollSlice";
 import { fetchExpenses } from "../features/expenses/expensesSlice";
 import StatCard from "../components/StatCard";
 import PageHeader from "../components/PageHeader";
 import { buildOverviewCsv } from "../reports";
-import { formatCurrency, isInReportingPeriod, reportingPeriodLabel } from "../reporting";
+import { formatCurrency, isInReportingPeriod, reportingPeriodLabel, sumMoney } from "../reporting";
+import type { ReportingConversion } from "../types";
 
 const chartColors = ["#7466e8", "#32b8a6", "#f0a35e", "#6a9fe8", "#db76a8"];
 
@@ -17,34 +20,84 @@ export default function Overview() {
   const employees = useAppSelector(state => state.payroll.employees);
   const expenses = useAppSelector(state => state.expenses.items);
   const { period } = useReportingPeriod();
+  const [reportingCurrency, setReportingCurrency] = useState("USD");
+  const [conversions, setConversions] = useState<Record<string, ReportingConversion>>({});
+  const [conversionLoading, setConversionLoading] = useState(true);
+  const [conversionError, setConversionError] = useState<string | null>(null);
 
   useEffect(() => {
     dispatch(fetchEmployees());
     dispatch(fetchExpenses());
   }, [dispatch]);
 
+  useEffect(() => {
+    let active = true;
+    setConversionLoading(true);
+    setConversionError(null);
+    api.convertForReporting([
+      ...employees.map(employee => ({
+        id: `salary:${employee.id}`,
+        amount: employee.salary,
+        currencyCode: employee.salaryCurrency ?? "USD",
+        effectiveDate: new Date().toISOString().slice(0, 10)
+      })),
+      ...expenses.map(expense => ({
+        id: expense.id,
+        amount: expense.amount,
+        currencyCode: expense.currencyCode ?? "USD",
+        effectiveDate: expense.date
+      }))
+    ]).then(result => {
+      if (active) {
+        setReportingCurrency(result.currencyCode);
+        setConversions(Object.fromEntries(result.items.map(item => [item.id, item])));
+      }
+    }).catch(reason => {
+      if (active) {
+        setConversions({});
+        setConversionError(reason instanceof Error ? reason.message : "Could not load reporting currency conversions");
+      }
+    }).finally(() => {
+      if (active) setConversionLoading(false);
+    });
+    return () => { active = false; };
+  }, [employees, expenses]);
+
   const periodExpenses = expenses.filter(expense => isInReportingPeriod(expense.date, period));
-  const payrollByCurrency = employees.reduce<Record<string, number>>((totals, employee) => {
-    const currency = employee.salaryCurrency ?? "USD";
-    totals[currency] = (totals[currency] ?? 0) + employee.salary;
-    return totals;
-  }, {});
-  const payrollCurrencySummary = Object.entries(payrollByCurrency)
-    .map(([currency, total]) => formatCurrency(total, currency))
-    .join(" · ");
-  const payrollValue = Object.keys(payrollByCurrency).length > 1
-    ? "Multiple currencies"
-    : payrollCurrencySummary || formatCurrency(0);
+  const payrollConversions = employees.map(employee => conversions[`salary:${employee.id}`]);
+  const expenseConversions = periodExpenses.map(expense => conversions[expense.id]);
+  const payrollRatesReady = !conversionLoading && payrollConversions.every(item => item?.amount !== null && item?.amount !== undefined);
+  const expenseRatesReady = !conversionLoading && expenseConversions.every(item => item?.amount !== null && item?.amount !== undefined);
+  const payrollTotal = payrollRatesReady ? sumMoney(payrollConversions.map(item => item.amount!)) : null;
+  const expenseTotal = expenseRatesReady ? sumMoney(expenseConversions.map(item => item.amount!)) : null;
+  const payrollValue = conversionLoading ? "Loading…" : payrollRatesReady
+    ? formatCurrency(payrollTotal ?? "0", reportingCurrency)
+    : "Rate unavailable";
   const activeEmployees = employees.filter(employee => (employee.employmentStatus ?? "active") === "active").length;
-  const expenseTotal = periodExpenses.reduce((sum, expense) => sum + expense.amount, 0);
-  const categoryTotals = periodExpenses.reduce<Record<string, number>>((totals, expense) => {
-    totals[expense.category] = (totals[expense.category] ?? 0) + expense.amount;
-    return totals;
-  }, {});
-  const orderedCategories = Object.entries(categoryTotals).sort((a, b) => b[1] - a[1]);
+  const categoryEntries = new Map<string, string[]>();
+  if (expenseRatesReady) {
+    periodExpenses.forEach((expense, index) => {
+      const amounts = categoryEntries.get(expense.category) ?? [];
+      amounts.push(expenseConversions[index].amount!);
+      categoryEntries.set(expense.category, amounts);
+    });
+  }
+  const orderedCategories = [...categoryEntries.entries()]
+    .map(([category, amounts]) => [category, sumMoney(amounts)] as [string, string])
+    .sort((a, b) => new Decimal(b[1]).comparedTo(a[1]));
   const chartCategories = orderedCategories.length > 4
-    ? [...orderedCategories.slice(0, 3), ["Other", orderedCategories.slice(3).reduce((sum, [, amount]) => sum + amount, 0)] as [string, number]]
+    ? [...orderedCategories.slice(0, 3), ["Other", sumMoney(orderedCategories.slice(3).map(([, amount]) => amount))] as [string, string]]
     : orderedCategories;
+  const visibleConversions = [...payrollConversions, ...expenseConversions]
+    .filter((item): item is ReportingConversion => item !== undefined);
+  const usesDemoRates = visibleConversions.some(item => item.rateType === "demo");
+  const usesAttestedRates = visibleConversions.some(item => item.rateType === "verified");
+  const reportPercentage = (amount: string) => expenseTotal && new Decimal(expenseTotal).gt(0)
+    ? new Decimal(amount).div(expenseTotal).mul(100).toDecimalPlaces(0).toNumber()
+    : 0;
+  const reportWidth = (amount: string) => expenseTotal && new Decimal(expenseTotal).gt(0)
+    ? new Decimal(amount).div(expenseTotal).mul(100).toNumber()
+    : 0;
 
   function exportReport() {
     const blob = new Blob([buildOverviewCsv(employees, periodExpenses)], { type: "text/csv;charset=utf-8" });
@@ -70,11 +123,20 @@ export default function Overview() {
       />
 
       <section className="stats-grid" aria-label="Payroll and expense summary">
-        <StatCard label="Monthly base payroll" value={payrollValue} detail={payrollCurrencySummary || "No salary records"} icon={<Wallet size={19} />} />
+        <StatCard label="Monthly base payroll" value={payrollValue} detail={`Reporting currency · ${reportingCurrency}`} icon={<Wallet size={19} />} />
         <StatCard label="Team members" value={String(employees.length).padStart(2, "0")} detail="Employee records" icon={<UsersRound size={19} />} />
         <StatCard label="Active employees" value={String(activeEmployees).padStart(2, "0")} detail="Employment records" icon={<Clock3 size={19} />} />
-        <StatCard label="Expenses" value={formatCurrency(expenseTotal)} detail={reportingPeriodLabel(period)} icon={<ReceiptText size={19} />} />
+        <StatCard label="Expenses" value={expenseTotal === null ? conversionLoading ? "Loading…" : "Rate unavailable" : formatCurrency(expenseTotal, reportingCurrency)} detail={`${reportingPeriodLabel(period)} · ${reportingCurrency}`} icon={<ReceiptText size={19} />} />
       </section>
+      {conversionError
+        ? <p className="notice-error" role="alert">{conversionError}</p>
+        : usesDemoRates
+          ? <p className="settings-note">Reporting values include demo exchange rates and are illustrative only, not for accounting or payroll decisions.</p>
+          : usesAttestedRates
+            ? <p className="settings-note">Exchange rates marked verified are user-attested; their source and accuracy are not independently verified by this app.</p>
+            : null}
+      {!conversionLoading && (payrollRatesReady === false || expenseRatesReady === false) && !conversionError &&
+        <p className="notice-error" role="status">A dated exchange rate is missing for at least one amount. Converted totals are withheld rather than mixing currencies.</p>}
 
       <div className="content-grid">
         <section className="panel data-panel">
@@ -107,26 +169,26 @@ export default function Overview() {
             <div><h3>Expense breakdown</h3><p>{reportingPeriodLabel(period)}</p></div>
             <Link to="/expenses" className="text-link">View all <ArrowUpRight size={15} /></Link>
           </div>
-          <div className="expense-total"><strong>{formatCurrency(expenseTotal)}</strong><span>total expenses</span></div>
+          <div className="expense-total"><strong>{expenseTotal === null ? "Rate unavailable" : formatCurrency(expenseTotal, reportingCurrency)}</strong><span>total expenses · {reportingCurrency}</span></div>
           <div
             className="bar-track"
             role="img"
-            aria-label={`Expense categories: ${chartCategories.map(([name, amount]) => `${name} ${expenseTotal ? Math.round(amount / expenseTotal * 100) : 0} percent`).join(", ") || "no recorded expenses"}`}
+            aria-label={`Expense categories: ${chartCategories.map(([name, amount]) => `${name} ${reportPercentage(amount)} percent`).join(", ") || (expenseRatesReady ? "no recorded expenses" : "exchange rates unavailable")}`}
           >
             {chartCategories.map(([name, amount], index) => (
               <span
                 key={name}
-                title={`${name}: ${formatCurrency(amount)}`}
-                style={{ width: `${expenseTotal ? amount / expenseTotal * 100 : 0}%`, backgroundColor: chartColors[index % chartColors.length] }}
+                title={`${name}: ${formatCurrency(amount, reportingCurrency)}`}
+                style={{ width: `${reportWidth(amount)}%`, backgroundColor: chartColors[index % chartColors.length] }}
               />
             ))}
           </div>
           <div className="legend">
             {chartCategories.length
               ? chartCategories.map(([name, amount], index) => (
-                <span key={name}><i className="dot" style={{ backgroundColor: chartColors[index % chartColors.length] }} />{name}<b>{expenseTotal ? Math.round(amount / expenseTotal * 100) : 0}%</b></span>
+                <span key={name}><i className="dot" style={{ backgroundColor: chartColors[index % chartColors.length] }} />{name}<b>{reportPercentage(amount)}%</b></span>
               ))
-              : <p className="legend-empty">No expenses in this reporting period.</p>}
+              : <p className="legend-empty">{expenseRatesReady ? "No expenses in this reporting period." : "Expense breakdown unavailable until applicable rates are configured."}</p>}
           </div>
           <div className="expense-activity">
             <h4>Recent expenses</h4>
@@ -134,7 +196,7 @@ export default function Overview() {
               <div className="activity-row" key={item.id}>
                 <div className="activity-icon" aria-hidden="true"><ReceiptText size={14} /></div>
                 <div><strong>{item.title}</strong><small>{item.category}</small></div>
-                <b>{formatCurrency(item.amount)}</b>
+                <b>{formatCurrency(item.amount, item.currencyCode ?? "USD")}</b>
               </div>
             ))}
             {periodExpenses.length === 0 && <p className="activity-empty">There are no expenses for this period.</p>}

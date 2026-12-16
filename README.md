@@ -10,13 +10,15 @@ The preview is a lightweight design mockup included in the repository. Run the a
 
 ## Features
 
-- **Overview:** monthly base salary totals grouped by currency, active headcount, expense breakdown and recent activity.
+- **Overview:** monthly base payroll and expense breakdown in a configurable reporting currency, with original transaction currencies retained.
 - **Employees:** searchable employee records with legal-entity, country, department, employment-status, and effective-dated base-salary fields.
 - **Organization:** configure legal entities, payroll currencies, timezones, and departments in Settings.
+- **Multi-currency:** record expense currencies, configure append-only effective-dated exchange-rate history, and choose a workspace reporting currency. Conversions use the most recent direct or inverse quote on/before each transaction date, with USD triangulation when needed.
+- **Rate provenance:** demo rates are clearly marked illustrative. Rates marked verified require a source URL but are only user-attested; the app does not fetch or independently validate rates or sources. Missing rates make converted totals unavailable rather than mixing currencies or assuming parity.
 - **Compensation:** maintain effective-dated earnings, deductions, employer contributions, and evidence-gated statutory components.
 - **Payroll periods:** configure supported frequencies, calculate immutable employee/component snapshots, submit for review, record approvals or rejections, and view finalized history.
 - **Expenses:** searchable claims list with a Redux-powered approval action.
-- **Reports:** export base salary and expense records as a CSV file; the dashboard breakdown is calculated from recorded expense categories.
+- **Reports:** export original salary and expense amounts with their currency codes; the dashboard breakdown is converted using dated rates.
 - **No payments:** the application does not connect to a bank, create payment instructions, or initiate money transfers.
 - **Routing:** React Router routes are loaded with `React.lazy` and `Suspense`.
 - **Accessibility:** semantic landmarks, skip link, labeled search inputs, table captions, visible keyboard focus, status text (not color alone), and reduced-motion support.
@@ -57,7 +59,9 @@ npm run dev:api
 npm run dev
 ```
 
-The API is available at `http://localhost:3001`. On startup it applies ordered SQL migrations under `backend/migrations/`, then seeds the existing demo records. Existing employee salaries are migrated as monthly USD base compensation; existing Paid/Pending values are preserved as legacy fields. Existing employees are not assigned to a legal entity, and no payroll history is fabricated.
+The API is available at `http://localhost:3001`. On startup it applies ordered SQL migrations under `backend/migrations/`, then seeds the existing demo records. Existing employee salaries are migrated as monthly USD base compensation; existing expense records retain their original amounts and are assigned USD as their legacy currency. Existing Paid/Pending values are preserved as legacy fields. Existing employees are not assigned to a legal entity, and no payroll history is fabricated.
+
+The reporting currency and exchange-rate history are configured in Settings. A rate is effective from its date until a newer rate for that pair applies. Rates are append-only and entered manually; there is no market-data provider. Reporting conversions use decimal arithmetic and round to the target currency's minor unit. Payroll calculations use arbitrary-precision decimal arithmetic and persist decimal strings to PostgreSQL `NUMERIC` columns. Financial amounts are serialized as decimal strings by the API so clients do not lose precision through binary floating-point numbers.
 
 The payroll workflow supports monthly, semi-monthly, biweekly, weekly, and custom periods. Statutory rates and formulas are not provided. Statutory components require jurisdiction/source metadata and a recorded reviewer name before calculation, but source authority and reviewer identity are not independently verified. Configure and review country-specific rules with qualified local professionals before using the software for production payroll. The application currently has no authentication or role-based access control; approval names are self-reported.
 

@@ -4,7 +4,7 @@ import PageHeader from "../components/PageHeader";
 import StatusPill from "../components/StatusPill";
 import { api } from "../api";
 import type { LegalEntity, PayrollFrequency, PayrollPeriod } from "../types";
-import { formatCurrency } from "../reporting";
+import { formatCurrency, sumMoney } from "../reporting";
 
 type PeriodForm = {
   legalEntityId: string;
@@ -251,7 +251,7 @@ export default function Payroll() {
                       ))}
                     </tbody>
                   </table>
-                  <div className="payroll-total"><span>{detail.items.length} employee snapshots · {detail.currencyCode}</span><strong>Net total {formatCurrency(detail.items.reduce((sum, item) => sum + item.netAmount, 0), detail.currencyCode ?? "USD")}</strong></div>
+                  <div className="payroll-total"><span>{detail.items.length} employee snapshots · {detail.currencyCode}</span><strong>Net total {formatCurrency(sumMoney(detail.items.map(item => item.netAmount)), detail.currencyCode ?? "USD")}</strong></div>
                 </div>
               ) : <p className="empty-state">No calculated snapshots. Calculate this draft to review employee compensation.</p>}
 
