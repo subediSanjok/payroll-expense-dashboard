@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { LayoutDashboard, Users, Receipt, Wallet, Settings, CircleHelp } from "lucide-react";
+import { LayoutDashboard, Users, Receipt, Settings, CircleHelp } from "lucide-react";
 
 const links = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },

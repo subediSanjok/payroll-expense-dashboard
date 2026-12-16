@@ -13,6 +13,8 @@ The preview is a lightweight design mockup included in the repository. Run the a
 - **Overview:** payroll totals, active headcount, pending payments, expense breakdown and recent activity.
 - **Employees:** searchable directory with a Redux-powered “Mark paid” action.
 - **Expenses:** searchable claims list with a Redux-powered approval action.
+- **Reports:** export payroll and expense records as a CSV file; the dashboard breakdown is calculated from recorded expense categories.
+- **Payroll demo action:** mark all pending records paid in one operation. This changes dashboard records only; it does not transfer money.
 - **Routing:** React Router routes are loaded with `React.lazy` and `Suspense`.
 - **Accessibility:** semantic landmarks, skip link, labeled search inputs, table captions, visible keyboard focus, status text (not color alone), and reduced-motion support.
 - **Tests:** Jest + React Testing Library tests for reducers and a user-facing employee workflow.
@@ -31,6 +33,28 @@ npm run dev
 ```
 
 Open the local URL printed by Vite.
+
+## Backend setup
+
+The Express + PostgreSQL API is located in [`backend/`](./backend).
+
+1. Create a PostgreSQL database in pgAdmin, for example `payday`.
+2. Copy `backend/.env.example` to `backend/.env` and set the database credentials.
+3. Install and start the API:
+
+```bash
+npm install
+npm --prefix backend install
+npm run dev:api
+```
+
+4. In a second terminal, start the frontend:
+
+```bash
+npm run dev
+```
+
+The API is available at `http://localhost:3001` and creates/seeds the required tables on startup.
 
 ## Scripts
 
@@ -73,4 +97,6 @@ src/
 
 ## Notes
 
-This is a portfolio/demo project. Data is local sample data held in Redux; it is not connected to a payroll provider, database, or payment processor. Amounts are illustrative USD values.
+This is a portfolio/demo project. The frontend reads and writes dashboard records through the Express API, which persists them in PostgreSQL. Amounts are illustrative USD values; the payroll actions update record status only and are not connected to a payroll provider or payment processor.
+
+Set `VITE_API_URL` when the API is hosted somewhere other than `http://localhost:3001`.
