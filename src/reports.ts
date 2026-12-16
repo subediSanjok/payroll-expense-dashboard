@@ -8,7 +8,7 @@ function csvCell(value: string | number): string {
 
 export function buildOverviewCsv(employees: Employee[], expenses: Expense[]): string {
   const rows: Array<Array<string | number>> = [
-    ["Record type", "ID", "Employee or expense", "Department or category", "Date", "Amount (USD)", "Status"],
+    ["Record type", "ID", "Employee or expense", "Department or category", "Date", "Amount", "Currency", "Status"],
     ...employees.map(employee => [
       "Payroll",
       employee.id,
@@ -16,7 +16,8 @@ export function buildOverviewCsv(employees: Employee[], expenses: Expense[]): st
       employee.department,
       "",
       employee.salary,
-      employee.status
+      employee.salaryCurrency ?? "USD",
+      employee.employmentStatus ?? "active"
     ]),
     ...expenses.map(expense => [
       "Expense",
@@ -25,6 +26,7 @@ export function buildOverviewCsv(employees: Employee[], expenses: Expense[]): st
       expense.category,
       expense.date,
       expense.amount,
+      "USD",
       expense.status
     ])
   ];

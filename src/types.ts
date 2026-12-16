@@ -1,9 +1,115 @@
 export type Employee = {
   id: string; name: string; role: string; initials: string;
   salary: number; status: "Paid" | "Pending"; department: string;
+  countryCode?: string | null;
+  legalEntityId?: string | null;
+  legalEntityName?: string | null;
+  departmentId?: string | null;
+  employmentStatus?: "active" | "inactive";
+  salaryCurrency?: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  salaryEffectiveFrom?: string;
 };
 export type Expense = {
   id: string; title: string; category: string; date: string;
   amount: number; status: "Approved" | "Pending" | "Rejected";
   employeeId?: string | null; employeeName?: string | null;
+};
+
+export type LegalEntity = {
+  id: string;
+  name: string;
+  countryCode: string;
+  currencyCode: string;
+  timezone: string;
+};
+
+export type Department = {
+  id: string;
+  name: string;
+  legalEntityId: string | null;
+  legalEntityName: string | null;
+};
+
+export type CompensationFrequency = "monthly" | "one_time";
+export type CompensationComponent = {
+  id: string;
+  employeeId: string;
+  code: string;
+  name: string;
+  componentType: "earning" | "deduction" | "employer_contribution";
+  calculationMethod: "fixed" | "percentage";
+  amount: number;
+  percentageBasis: "base_salary" | "gross_earnings" | null;
+  currencyCode: string;
+  frequency: CompensationFrequency;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  isStatutory: boolean;
+  jurisdictionCode: string | null;
+  sourceUrl: string | null;
+  sourceVerifiedOn: string | null;
+  reviewedBy: string | null;
+  status: "draft" | "reviewed" | "inactive";
+};
+
+export type PayrollFrequency = "monthly" | "semi_monthly" | "biweekly" | "weekly" | "custom";
+export type PayrollStatus = "draft" | "pending_approval" | "approved" | "rejected";
+export type PayrollApproval = {
+  id: string;
+  action: "submitted" | "approved" | "rejected";
+  actorName: string;
+  comment: string | null;
+  createdAt: string;
+  identityVerified: false;
+};
+export type PayrollItemComponent = {
+  id: string;
+  code: string;
+  name: string;
+  componentType: "earning" | "deduction" | "employer_contribution";
+  configuredAmount: number;
+  calculatedAmount: number;
+  currencyCode: string;
+  isStatutory: boolean;
+  sourceUrl: string | null;
+  sourceVerifiedOn: string | null;
+  reviewedBy: string | null;
+};
+export type PayrollItem = {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  countryCode: string | null;
+  currencyCode: string;
+  grossEarnings: number;
+  totalDeductions: number;
+  employerContributions: number;
+  netAmount: number;
+  components: PayrollItemComponent[];
+};
+export type PayrollPeriod = {
+  id: string;
+  legalEntityId: string;
+  legalEntityName: string;
+  countryCode: string | null;
+  currencyCode: string | null;
+  name: string;
+  frequency: PayrollFrequency;
+  startDate: string;
+  endDate: string;
+  payDate: string;
+  status: PayrollStatus;
+  createdBy: string | null;
+  submittedAt: string | null;
+  decisionAt: string | null;
+  rejectionReason: string | null;
+  createdAt: string;
+  items?: PayrollItem[];
+  approvals?: PayrollApproval[];
+  employeeCount?: number;
+  grossTotal?: number;
+  deductionsTotal?: number;
+  netTotal?: number;
 };

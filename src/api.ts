@@ -1,4 +1,11 @@
-import type { Employee, Expense } from "./types";
+import type {
+  CompensationComponent,
+  Department,
+  Employee,
+  Expense,
+  LegalEntity,
+  PayrollPeriod
+} from "./types";
 
 const configuredApiUrl = typeof __API_URL__ === "undefined" ? "" : __API_URL__;
 const API_URL = (configuredApiUrl || "http://localhost:3001").replace(/\/$/, "");
@@ -25,13 +32,49 @@ export const api = {
     request<Employee>(`/api/employees/${id}`, { method: "PUT", body: JSON.stringify(employee) }),
   deleteEmployee: (id: string) =>
     request<{ message: string }>(`/api/employees/${id}`, { method: "DELETE" }),
-  markEmployeePaid: (id: string) =>
-    request<Employee>(`/api/employees/${id}/status`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: "Paid" })
+  getLegalEntities: () => request<LegalEntity[]>("/api/legal-entities"),
+  createLegalEntity: (entity: Omit<LegalEntity, "id">) =>
+    request<LegalEntity>("/api/legal-entities", { method: "POST", body: JSON.stringify(entity) }),
+  updateLegalEntity: (id: string, entity: Omit<LegalEntity, "id">) =>
+    request<LegalEntity>(`/api/legal-entities/${id}`, { method: "PUT", body: JSON.stringify(entity) }),
+  getDepartments: () => request<Department[]>("/api/departments"),
+  createDepartment: (department: Pick<Department, "name" | "legalEntityId">) =>
+    request<Department>("/api/departments", { method: "POST", body: JSON.stringify(department) }),
+  getCompensationComponents: (employeeId: string) =>
+    request<CompensationComponent[]>(`/api/employees/${employeeId}/compensation-components`),
+  createCompensationComponent: (employeeId: string, component: Omit<CompensationComponent, "id" | "employeeId" | "reviewedBy" | "status">) =>
+    request<CompensationComponent>(`/api/employees/${employeeId}/compensation-components`, {
+      method: "POST", body: JSON.stringify(component)
     }),
-  runPayroll: () =>
-    request<{ employees: Employee[]; updatedCount: number }>("/api/payroll/run", { method: "POST" }),
+  updateCompensationComponent: (id: string, component: Omit<CompensationComponent, "id" | "employeeId" | "reviewedBy" | "status">) =>
+    request<CompensationComponent>(`/api/compensation-components/${id}`, {
+      method: "PUT", body: JSON.stringify(component)
+    }),
+  reviewCompensationComponent: (id: string, reviewerName: string) =>
+    request<CompensationComponent>(`/api/compensation-components/${id}/review`, {
+      method: "POST", body: JSON.stringify({ reviewerName })
+    }),
+  deleteCompensationComponent: (id: string) =>
+    request<{ message: string }>(`/api/compensation-components/${id}`, { method: "DELETE" }),
+  getPayrollPeriods: () => request<PayrollPeriod[]>("/api/payroll/periods"),
+  getPayrollPeriod: (id: string) => request<PayrollPeriod>(`/api/payroll/periods/${id}`),
+  createPayrollPeriod: (period: Pick<PayrollPeriod, "legalEntityId" | "name" | "frequency" | "startDate" | "endDate" | "payDate">) =>
+    request<PayrollPeriod>("/api/payroll/periods", { method: "POST", body: JSON.stringify(period) }),
+  calculatePayrollPeriod: (id: string) =>
+    request<PayrollPeriod>(`/api/payroll/periods/${id}/calculate`, { method: "POST" }),
+  submitPayrollPeriod: (id: string, actorName: string, comment?: string) =>
+    request<PayrollPeriod>(`/api/payroll/periods/${id}/submit`, {
+      method: "POST", body: JSON.stringify({ actorName, comment })
+    }),
+  approvePayrollPeriod: (id: string, actorName: string, comment?: string) =>
+    request<PayrollPeriod>(`/api/payroll/periods/${id}/approve`, {
+      method: "POST", body: JSON.stringify({ actorName, comment })
+    }),
+  rejectPayrollPeriod: (id: string, actorName: string, comment: string) =>
+    request<PayrollPeriod>(`/api/payroll/periods/${id}/reject`, {
+      method: "POST", body: JSON.stringify({ actorName, comment })
+    }),
+  getPayrollHistory: () => request<PayrollPeriod[]>("/api/payroll/history"),
   getExpenses: () => request<Expense[]>("/api/expenses"),
   createExpense: (expense: Expense) =>
     request<Expense>("/api/expenses", { method: "POST", body: JSON.stringify(expense) }),

@@ -10,22 +10,24 @@ import { api } from "../api";
 jest.mock("../api", () => ({
   api: {
     getEmployees: jest.fn(),
-    markEmployeePaid: jest.fn(),
     createEmployee: jest.fn(),
     updateEmployee: jest.fn(),
     deleteEmployee: jest.fn(),
-    runPayroll: jest.fn()
+    getLegalEntities: jest.fn(),
+    getDepartments: jest.fn()
   }
 }));
 
-const pendingEmployee = {
+const employee = {
   id: "EMP-003",
   name: "Lana Steiner",
   role: "Marketing Manager",
   initials: "LS",
   salary: 6800,
   status: "Pending" as const,
-  department: "Marketing"
+  department: "Marketing",
+  employmentStatus: "active" as const,
+  salaryCurrency: "USD"
 };
 
 function renderEmployees() {
@@ -35,33 +37,20 @@ function renderEmployees() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  (api.getEmployees as jest.Mock).mockResolvedValue([pendingEmployee]);
+  (api.getEmployees as jest.Mock).mockResolvedValue([employee]);
+  (api.getLegalEntities as jest.Mock).mockResolvedValue([]);
+  (api.getDepartments as jest.Mock).mockResolvedValue([]);
 });
 afterEach(() => jest.restoreAllMocks());
 
-it("filters employees and reflects a successful payment status update", async () => {
-  (api.markEmployeePaid as jest.Mock).mockResolvedValue({ ...pendingEmployee, status: "Paid" });
+it("filters employee records and shows employment state rather than legacy payment status", async () => {
   renderEmployees();
 
   await screen.findByText("Lana Steiner");
   fireEvent.change(screen.getByRole("textbox", { name: "Filter employees" }), { target: { value: "Lana" } });
   expect(screen.getByText("Lana Steiner")).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "Mark paid" }));
-  await screen.findByText("Paid");
-  expect(api.markEmployeePaid).toHaveBeenCalledWith("EMP-003");
-});
-
-it("does not show a payment as complete when the API rejects it", async () => {
-  (api.markEmployeePaid as jest.Mock).mockRejectedValue(new Error("API unavailable"));
-  renderEmployees();
-
-  await screen.findByText("Lana Steiner");
-  fireEvent.click(screen.getByRole("button", { name: "Mark paid" }));
-
-  expect(await screen.findByRole("alert")).toHaveTextContent("API unavailable");
-  expect(screen.getByText("Pending")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Mark paid" })).toBeInTheDocument();
+  expect(screen.getByText("Active")).toBeInTheDocument();
+  expect(screen.queryByText("Mark paid")).not.toBeInTheDocument();
 });
 
 it("keeps the employee form open when the backend rejects the new record", async () => {
@@ -72,34 +61,17 @@ it("keeps the employee form open when the backend rejects the new record", async
   fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "New Person" } });
   fireEvent.change(screen.getByLabelText("Role"), { target: { value: "Analyst" } });
   fireEvent.change(screen.getByLabelText("Initials"), { target: { value: "NP" } });
-  fireEvent.change(screen.getByLabelText("Department"), { target: { value: "Finance" } });
-  fireEvent.change(screen.getByLabelText("Monthly salary"), { target: { value: "5000" } });
+  fireEvent.change(screen.getByLabelText("Department name"), { target: { value: "Finance" } });
+  fireEvent.change(screen.getByLabelText("Monthly base salary"), { target: { value: "5000" } });
   fireEvent.click(screen.getByRole("button", { name: "Save employee" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Duplicate employee ID");
   expect(screen.getByRole("heading", { name: "Add employee" })).toBeInTheDocument();
 });
 
-it("confirms demo payroll and updates employees from the backend response", async () => {
-  (api.runPayroll as jest.Mock).mockResolvedValue({
-    employees: [{ ...pendingEmployee, status: "Paid" }],
-    updatedCount: 1
-  });
-  jest.spyOn(window, "confirm").mockReturnValue(true);
-  const alert = jest.spyOn(window, "alert").mockImplementation(() => undefined);
-  renderEmployees();
-
-  await screen.findByText("Lana Steiner");
-  fireEvent.click(screen.getByRole("button", { name: "Run payroll" }));
-
-  expect(await screen.findByText("Paid")).toBeInTheDocument();
-  expect(api.runPayroll).toHaveBeenCalledTimes(1);
-  expect(alert).toHaveBeenCalledWith("1 employee record marked as paid. No money was transferred.");
-});
-
 it("creates, edits, and deletes an employee using backend-confirmed results", async () => {
-  (api.createEmployee as jest.Mock).mockImplementation(async employee => employee);
-  (api.updateEmployee as jest.Mock).mockImplementation(async (id, employee) => ({ id, ...employee }));
+  (api.createEmployee as jest.Mock).mockImplementation(async created => created);
+  (api.updateEmployee as jest.Mock).mockImplementation(async (id, updated) => ({ id, ...updated }));
   (api.deleteEmployee as jest.Mock).mockResolvedValue({ message: "Employee deleted" });
   jest.spyOn(window, "confirm").mockReturnValue(true);
   renderEmployees();
@@ -109,8 +81,8 @@ it("creates, edits, and deletes an employee using backend-confirmed results", as
   fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "New Person" } });
   fireEvent.change(screen.getByLabelText("Role"), { target: { value: "Analyst" } });
   fireEvent.change(screen.getByLabelText("Initials"), { target: { value: "NP" } });
-  fireEvent.change(screen.getByLabelText("Department"), { target: { value: "Finance" } });
-  fireEvent.change(screen.getByLabelText("Monthly salary"), { target: { value: "5000" } });
+  fireEvent.change(screen.getByLabelText("Department name"), { target: { value: "Finance" } });
+  fireEvent.change(screen.getByLabelText("Monthly base salary"), { target: { value: "5000" } });
   fireEvent.click(screen.getByRole("button", { name: "Save employee" }));
   await screen.findByText("New Person");
   const createdId = (api.createEmployee as jest.Mock).mock.calls[0][0].id;
@@ -118,7 +90,7 @@ it("creates, edits, and deletes an employee using backend-confirmed results", as
   fireEvent.click(screen.getByRole("button", { name: "Edit New Person" }));
   fireEvent.change(screen.getByLabelText("Role"), { target: { value: "Senior analyst" } });
   fireEvent.click(screen.getByRole("button", { name: "Save employee" }));
-  await screen.findByText("Senior analyst");
+  await screen.findByText(/Senior analyst/);
 
   fireEvent.click(screen.getByRole("button", { name: "Delete New Person" }));
   await waitForElementToBeRemoved(() => screen.queryByText("New Person"));

@@ -10,11 +10,14 @@ The preview is a lightweight design mockup included in the repository. Run the a
 
 ## Features
 
-- **Overview:** payroll totals, active headcount, pending payments, expense breakdown and recent activity.
-- **Employees:** searchable directory with a Redux-powered “Mark paid” action.
+- **Overview:** monthly base salary totals grouped by currency, active headcount, expense breakdown and recent activity.
+- **Employees:** searchable employee records with legal-entity, country, department, employment-status, and effective-dated base-salary fields.
+- **Organization:** configure legal entities, payroll currencies, timezones, and departments in Settings.
+- **Compensation:** maintain effective-dated earnings, deductions, employer contributions, and evidence-gated statutory components.
+- **Payroll periods:** configure supported frequencies, calculate immutable employee/component snapshots, submit for review, record approvals or rejections, and view finalized history.
 - **Expenses:** searchable claims list with a Redux-powered approval action.
-- **Reports:** export payroll and expense records as a CSV file; the dashboard breakdown is calculated from recorded expense categories.
-- **Payroll demo action:** mark all pending records paid in one operation. This changes dashboard records only; it does not transfer money.
+- **Reports:** export base salary and expense records as a CSV file; the dashboard breakdown is calculated from recorded expense categories.
+- **No payments:** the application does not connect to a bank, create payment instructions, or initiate money transfers.
 - **Routing:** React Router routes are loaded with `React.lazy` and `Suspense`.
 - **Accessibility:** semantic landmarks, skip link, labeled search inputs, table captions, visible keyboard focus, status text (not color alone), and reduced-motion support.
 - **Tests:** Jest + React Testing Library tests for reducers and a user-facing employee workflow.
@@ -38,7 +41,7 @@ Open the local URL printed by Vite.
 
 The Express + PostgreSQL API is located in [`backend/`](./backend).
 
-1. Create a PostgreSQL database in pgAdmin, for example `payday`.
+1. Create a PostgreSQL database in pgAdmin, for example `payday`. Back up existing data and validate migrations against a non-production database before deployment.
 2. Copy `backend/.env.example` to `backend/.env` and set the database credentials.
 3. Install and start the API:
 
@@ -54,7 +57,11 @@ npm run dev:api
 npm run dev
 ```
 
-The API is available at `http://localhost:3001` and creates/seeds the required tables on startup.
+The API is available at `http://localhost:3001`. On startup it applies ordered SQL migrations under `backend/migrations/`, then seeds the existing demo records. Existing employee salaries are migrated as monthly USD base compensation; existing Paid/Pending values are preserved as legacy fields. Existing employees are not assigned to a legal entity, and no payroll history is fabricated.
+
+The payroll workflow supports monthly, semi-monthly, biweekly, weekly, and custom periods. Statutory rates and formulas are not provided. Statutory components require jurisdiction/source metadata and a recorded reviewer name before calculation, but source authority and reviewer identity are not independently verified. Configure and review country-specific rules with qualified local professionals before using the software for production payroll. The application currently has no authentication or role-based access control; approval names are self-reported.
+
+Migrations run during API startup using a PostgreSQL advisory lock. Deployments should follow the organization’s database backup, change-approval, and rollback procedures; do not point a development instance at production.
 
 ## Scripts
 
@@ -66,6 +73,10 @@ The API is available at `http://localhost:3001` and creates/seeds the required t
 | `npm test` | Run Jest tests |
 | `npm run test:watch` | Run tests in watch mode |
 | `npm run test:coverage` | Run tests with coverage |
+| `npm run build:api` | Type-check the Express API |
+| `npm run build:all` | Build frontend and API |
+| `npm run test:api` | Run API/domain/migration tests using an in-memory database fixture |
+| `npm run test:all` | Run frontend and backend tests |
 
 ## Project structure
 
@@ -76,7 +87,7 @@ src/
   features/
     payroll/           Payroll slice + reducer tests
     expenses/          Expenses slice + reducer tests
-  pages/               Overview, Employees, Expenses + page tests
+  pages/               Overview, Employees, Compensation, Payroll, Expenses, Settings, Help
   test/                Jest setup
   App.tsx               Lazy routes and application shell
   index.css             Tailwind layers and dashboard styles
@@ -97,6 +108,6 @@ src/
 
 ## Notes
 
-This is a portfolio/demo project. The frontend reads and writes dashboard records through the Express API, which persists them in PostgreSQL. Amounts are illustrative USD values; the payroll actions update record status only and are not connected to a payroll provider or payment processor.
+This is a portfolio/demo project. The frontend reads and writes dashboard records through the Express API, which persists them in PostgreSQL. Demo seed data is illustrative USD. Payroll calculations are configurable component arithmetic, not a jurisdictionally verified tax/compliance engine or a payment-processing system.
 
 Set `VITE_API_URL` when the API is hosted somewhere other than `http://localhost:3001`.

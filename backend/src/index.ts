@@ -1,12 +1,15 @@
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { initializeDatabase, pool } from "./db.js";
+import { createOrganizationRouter } from "./organization-routes.js";
+import { createPayrollRouter } from "./payroll-routes.js";
 
 const port = Number(process.env.PORT ?? 3001);
-type ApiDatabase = Pick<Pool, "query">;
+type ApiDatabase = Pick<Pool, "query" | "connect">;
 const configuredOrigins = process.env.CORS_ORIGIN?.split(",").map(origin => origin.trim()).filter(Boolean);
 const corsOrigins = configuredOrigins?.length
   ? configuredOrigins
@@ -16,6 +19,8 @@ export function createApp(database: ApiDatabase = pool) {
   const app = express();
   app.use(cors({ origin: corsOrigins }));
   app.use(express.json());
+  app.use("/api", createOrganizationRouter(database));
+  app.use("/api", createPayrollRouter(database));
 
   app.get("/api/health", async (_req, res, next) => {
     try {
@@ -28,7 +33,15 @@ export function createApp(database: ApiDatabase = pool) {
 
   app.get("/api/employees", async (_req, res, next) => {
     try {
-      const result = await database.query("SELECT * FROM employees ORDER BY id");
+      const result = await database.query(`
+        SELECT e.*, le.name AS legal_entity_name, le.currency_code AS entity_currency_code,
+               COALESCE(e.country_code, le.country_code) AS resolved_country_code,
+               d.name AS department_name
+        FROM employees e
+        LEFT JOIN legal_entities le ON le.id = e.legal_entity_id
+        LEFT JOIN departments d ON d.id = e.department_id
+        ORDER BY e.id
+      `);
       res.json(result.rows.map(normalizeEmployee));
     } catch (error) {
       next(error);
@@ -42,13 +55,37 @@ export function createApp(database: ApiDatabase = pool) {
         res.status(400).json({ message: "Invalid employee data" });
         return;
       }
-      const result = await database.query(
-        `INSERT INTO employees (id, name, role, initials, salary, status, department)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING *`,
-        [employee.id, employee.name, employee.role, employee.initials, employee.salary, employee.status, employee.department]
-      );
-      res.status(201).json(normalizeEmployee(result.rows[0]));
+      const created = await inTransaction(database, async client => {
+        const organization = await resolveEmployeeOrganization(client, employee.legalEntityId, employee.salaryCurrency);
+        const currencyCode = organization.currencyCode;
+        const result = await client.query(
+          `INSERT INTO employees (
+             id, name, role, initials, salary, status, department, country_code,
+             legal_entity_id, department_id, employment_status, salary_currency, start_date, end_date
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           RETURNING *`,
+          [
+            employee.id, employee.name, employee.role, employee.initials, employee.salary,
+            employee.status, employee.department, employee.countryCode, employee.legalEntityId,
+            employee.departmentId, employee.employmentStatus, currencyCode, employee.startDate, employee.endDate
+          ]
+        );
+        await client.query(
+          `INSERT INTO employee_compensation_components (
+             id, employee_id, code, name, component_type, calculation_method, amount,
+             currency_code, frequency, effective_from, status
+           ) VALUES ($1, $2, 'BASE_SALARY', 'Base salary', 'earning', 'fixed', $3, $4, 'monthly', $5, 'reviewed')
+           ON CONFLICT (employee_id, code, effective_from) DO NOTHING`,
+           [`COMP-BASE-${employee.id}`, employee.id, employee.salary, currencyCode, employee.salaryEffectiveFrom]
+        );
+        return normalizeEmployee({
+          ...result.rows[0],
+          legal_entity_name: organization.legalEntityName,
+          resolved_country_code: employee.countryCode ?? organization.countryCode,
+          department_name: employee.department
+        });
+      });
+      res.status(201).json(created);
     } catch (error) {
       next(error);
     }
@@ -61,18 +98,45 @@ export function createApp(database: ApiDatabase = pool) {
         res.status(400).json({ message: "Invalid employee data" });
         return;
       }
-      const result = await database.query(
-        `UPDATE employees
-         SET name = $1, role = $2, initials = $3, salary = $4, status = $5, department = $6
-         WHERE id = $7
-         RETURNING *`,
-        [employee.name, employee.role, employee.initials, employee.salary, employee.status, employee.department, req.params.id]
-      );
-      if (result.rowCount === 0) {
+      const updated = await inTransaction(database, async client => {
+        const existing = await client.query(
+          "SELECT salary, salary_currency FROM employees WHERE id = $1 FOR UPDATE",
+          [req.params.id]
+        );
+        if (!existing.rowCount) return null;
+        const organization = await resolveEmployeeOrganization(client, employee.legalEntityId, employee.salaryCurrency);
+        const currencyCode = organization.currencyCode;
+        const result = await client.query(
+          `UPDATE employees
+           SET name = $1, role = $2, initials = $3, salary = $4, status = $5, department = $6,
+               country_code = $7, legal_entity_id = $8, department_id = $9,
+               employment_status = $10, salary_currency = $11, start_date = $12, end_date = $13
+           WHERE id = $14 RETURNING *`,
+          [
+            employee.name, employee.role, employee.initials, employee.salary, employee.status,
+            employee.department, employee.countryCode, employee.legalEntityId, employee.departmentId,
+            employee.employmentStatus, currencyCode, employee.startDate, employee.endDate, req.params.id
+          ]
+        );
+        if (!result.rowCount) return null;
+        const salaryChanged =
+          Number(existing.rows[0].salary) !== employee.salary ||
+          String(existing.rows[0].salary_currency ?? "USD").trim() !== currencyCode;
+        if (salaryChanged) {
+          await saveBaseSalary(client, req.params.id, employee.salary, currencyCode, employee.salaryEffectiveFrom);
+        }
+        return normalizeEmployee({
+          ...result.rows[0],
+          legal_entity_name: organization.legalEntityName,
+          resolved_country_code: employee.countryCode ?? organization.countryCode,
+          department_name: employee.department
+        });
+      });
+      if (!updated) {
         res.status(404).json({ message: "Employee not found" });
         return;
       }
-      res.json(normalizeEmployee(result.rows[0]));
+      res.json(updated);
     } catch (error) {
       next(error);
     }
@@ -91,31 +155,12 @@ export function createApp(database: ApiDatabase = pool) {
     }
   });
 
-  app.patch("/api/employees/:id/status", async (req, res, next) => {
-    try {
-      const status = req.body?.status;
-      if (typeof status !== "string" || !["Paid", "Pending"].includes(status)) {
-        res.status(400).json({ message: "Status must be Paid or Pending" });
-        return;
-      }
-      const result = await database.query("UPDATE employees SET status = $1 WHERE id = $2 RETURNING *", [status, req.params.id]);
-      if (result.rowCount === 0) {
-        res.status(404).json({ message: "Employee not found" });
-        return;
-      }
-      res.json(normalizeEmployee(result.rows[0]));
-    } catch (error) {
-      next(error);
-    }
+  app.patch("/api/employees/:id/status", (_req, res) => {
+    res.status(410).json({ message: "Employee payroll status is historical only. Use payroll periods and approvals instead." });
   });
 
-  app.post("/api/payroll/run", async (_req, res, next) => {
-    try {
-      const result = await database.query("UPDATE employees SET status = 'Paid' WHERE status = 'Pending' RETURNING *");
-      res.json({ employees: result.rows.map(normalizeEmployee), updatedCount: result.rowCount ?? result.rows.length });
-    } catch (error) {
-      next(error);
-    }
+  app.post("/api/payroll/run", (_req, res) => {
+    res.status(410).json({ message: "This status-only demo action has been retired. Create a payroll period and submit it for approval." });
   });
 
   app.get("/api/expenses", async (_req, res, next) => {
@@ -218,12 +263,18 @@ export function createApp(database: ApiDatabase = pool) {
       return;
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === "23503") {
-      res.status(400).json({ message: "The selected employee does not exist" });
+      res.status(400).json({ message: "A related record does not exist or is still in use" });
       return;
     }
-    if (typeof error === "object" && error !== null && "status" in error && error.status === 400) {
-      res.status(400).json({ message: "Invalid JSON request body" });
-      return;
+    if (typeof error === "object" && error !== null && "status" in error && typeof error.status === "number") {
+      const status = error.status;
+      if (status >= 400 && status < 500) {
+        const message = "message" in error && typeof error.message === "string"
+          ? error.message
+          : status === 400 ? "Invalid JSON request body" : "Request could not be completed";
+        res.status(status).json({ message });
+        return;
+      }
     }
     console.error(error);
     res.status(500).json({ message: "Internal server error" });
@@ -234,6 +285,84 @@ export function createApp(database: ApiDatabase = pool) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function dateValue(value: unknown) {
+  if (value == null) return null;
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+}
+
+async function inTransaction<T>(database: ApiDatabase, action: (client: PoolClient) => Promise<T>) {
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await action(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function resolveEmployeeOrganization(
+  client: Pick<PoolClient, "query">,
+  legalEntityId: string | null,
+  requestedCurrency: string
+) {
+  if (!legalEntityId) {
+    return { currencyCode: requestedCurrency, legalEntityName: null, countryCode: null };
+  }
+  const entity = await client.query("SELECT currency_code, name, country_code FROM legal_entities WHERE id = $1", [legalEntityId]);
+  if (!entity.rowCount) throw Object.assign(new Error("Legal entity not found"), { status: 400 });
+  return {
+    currencyCode: String(entity.rows[0].currency_code).trim(),
+    legalEntityName: String(entity.rows[0].name),
+    countryCode: String(entity.rows[0].country_code).trim()
+  };
+}
+
+async function saveBaseSalary(
+  client: Pick<PoolClient, "query">,
+  employeeId: string,
+  salary: number,
+  currencyCode: string,
+  effectiveFrom: string
+) {
+  const current = await client.query(
+    `SELECT id, effective_from
+     FROM employee_compensation_components
+     WHERE employee_id = $1 AND code = 'BASE_SALARY' AND effective_to IS NULL
+     ORDER BY effective_from DESC
+     LIMIT 1 FOR UPDATE`,
+    [employeeId]
+  );
+  const currentRow = current.rows[0];
+  if (currentRow && dateValue(currentRow.effective_from)! > effectiveFrom) {
+    throw Object.assign(new Error("Salary changes must not predate the current compensation record"), { status: 400 });
+  }
+  if (currentRow && dateValue(currentRow.effective_from) === effectiveFrom) {
+    await client.query(
+      "UPDATE employee_compensation_components SET amount = $1, currency_code = $2 WHERE id = $3",
+      [salary, currencyCode, currentRow.id]
+    );
+    return;
+  }
+  if (currentRow) {
+    await client.query(
+      "UPDATE employee_compensation_components SET effective_to = $1::date - 1 WHERE id = $2",
+      [effectiveFrom, currentRow.id]
+    );
+  }
+  await client.query(
+    `INSERT INTO employee_compensation_components (
+       id, employee_id, code, name, component_type, calculation_method, amount,
+       currency_code, frequency, effective_from, status
+     ) VALUES ($1, $2, 'BASE_SALARY', 'Base salary', 'earning', 'fixed', $3, $4, 'monthly', $5, 'reviewed')`,
+    [`COMP-BASE-${employeeId}-${randomUUID()}`, employeeId, salary, currencyCode, effectiveFrom]
+  );
 }
 
 function requiredText(value: unknown): string | undefined {
@@ -248,12 +377,47 @@ function readEmployee(value: unknown, includeId: boolean) {
   const initials = requiredText(value.initials);
   const department = requiredText(value.department);
   const status = includeId ? value.status ?? "Pending" : value.status;
+  const rawCountryCode = value.countryCode == null || value.countryCode === "" ? null : requiredText(value.countryCode)?.toUpperCase();
+  const rawLegalEntityId = value.legalEntityId == null || value.legalEntityId === "" ? null : requiredText(value.legalEntityId);
+  const rawDepartmentId = value.departmentId == null || value.departmentId === "" ? null : requiredText(value.departmentId);
+  const employmentStatus = value.employmentStatus ?? "active";
+  const salaryCurrency = requiredText(value.salaryCurrency)?.toUpperCase() ?? "USD";
+  const startDate = value.startDate == null || value.startDate === "" ? null : value.startDate;
+  const endDate = value.endDate == null || value.endDate === "" ? null : value.endDate;
+  const salaryEffectiveFrom = value.salaryEffectiveFrom == null || value.salaryEffectiveFrom === ""
+    ? new Date().toISOString().slice(0, 10)
+    : value.salaryEffectiveFrom;
   if (
     (includeId && !id) || !name || !role || !initials || !department ||
     typeof value.salary !== "number" || !Number.isFinite(value.salary) || value.salary < 0 ||
-    typeof status !== "string" || !["Paid", "Pending"].includes(status)
+    typeof status !== "string" || !["Paid", "Pending"].includes(status) ||
+    (rawCountryCode !== null && (!rawCountryCode || !/^[A-Z]{2}$/.test(rawCountryCode))) ||
+    (value.legalEntityId != null && value.legalEntityId !== "" && !rawLegalEntityId) ||
+    (value.departmentId != null && value.departmentId !== "" && !rawDepartmentId) ||
+    typeof employmentStatus !== "string" || !["active", "inactive"].includes(employmentStatus) ||
+    !/^[A-Z]{3}$/.test(salaryCurrency) ||
+    (startDate !== null && !validDate(startDate)) ||
+    (endDate !== null && !validDate(endDate)) ||
+    (startDate !== null && endDate !== null && endDate < startDate) ||
+    !validDate(salaryEffectiveFrom)
   ) return null;
-  return { id, name, role, initials, salary: value.salary, status, department };
+  return {
+    id,
+    name,
+    role,
+    initials,
+    salary: value.salary,
+    status,
+    department,
+    countryCode: rawCountryCode ?? null,
+    legalEntityId: rawLegalEntityId ?? null,
+    departmentId: rawDepartmentId ?? null,
+    employmentStatus,
+    salaryCurrency,
+    startDate,
+    endDate,
+    salaryEffectiveFrom
+  };
 }
 
 function validDate(value: unknown): value is string {
@@ -280,7 +444,25 @@ function readExpense(value: unknown, includeId: boolean) {
 }
 
 function normalizeEmployee(row: Record<string, unknown>) {
-  return { ...row, salary: Number(row.salary) };
+  return {
+    id: row.id,
+    name: row.name,
+    role: row.role,
+    initials: row.initials,
+    salary: Number(row.salary),
+    status: row.status,
+    department: row.department_name ?? row.department,
+    countryCode: row.resolved_country_code == null
+      ? row.country_code == null ? null : String(row.country_code).trim()
+      : String(row.resolved_country_code).trim(),
+    legalEntityId: row.legal_entity_id ?? null,
+    legalEntityName: row.legal_entity_name ?? null,
+    departmentId: row.department_id ?? null,
+    employmentStatus: row.employment_status ?? "active",
+    salaryCurrency: row.salary_currency == null ? "USD" : String(row.salary_currency).trim(),
+    startDate: dateValue(row.start_date),
+    endDate: dateValue(row.end_date)
+  };
 }
 
 function normalizeExpense(row: Record<string, unknown>) {

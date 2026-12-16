@@ -1,45 +1,36 @@
-import reducer, { fetchEmployees, markAsPaid, markEmployeePaid, runPayroll } from "./payrollSlice";
+import reducer, { createEmployee, deleteEmployee, fetchEmployees, updateEmployee } from "./payrollSlice";
 
-describe("payroll reducer", () => {
-  it("marks a pending employee as paid", () => {
-    const loaded = reducer(undefined, fetchEmployees.fulfilled([{
-      id: "EMP-003", name: "Lana Steiner", role: "Marketing Manager", initials: "LS",
-      salary: 6800, status: "Pending", department: "Marketing"
-    }], "", undefined));
-    const state = reducer(loaded, markAsPaid("EMP-003"));
-    expect(state.employees.find(person => person.id === "EMP-003")?.status).toBe("Paid");
-  });
-  it("leaves the state unchanged for an unknown employee", () => {
-    const before = reducer(undefined, { type: "unknown" });
-    const after = reducer(before, markAsPaid("missing"));
-    expect(after).toEqual(before);
+const employee = {
+  id: "EMP-003", name: "Lana Steiner", role: "Marketing Manager", initials: "LS",
+  salary: 6800, status: "Pending" as const, department: "Marketing",
+  employmentStatus: "active" as const, salaryCurrency: "USD"
+};
+
+describe("payroll employee state", () => {
+  it("loads employee records from the API", () => {
+    const state = reducer(undefined, fetchEmployees.fulfilled([employee], "", undefined));
+    expect(state.employees).toEqual([employee]);
+    expect(state.loading).toBe(false);
   });
 
-  it("does not mark an employee paid when the API request fails", () => {
-    const loaded = reducer(undefined, fetchEmployees.fulfilled([{
-      id: "EMP-003", name: "Lana Steiner", role: "Marketing Manager", initials: "LS",
-      salary: 6800, status: "Pending", department: "Marketing"
-    }], "", undefined));
-    const failed = markEmployeePaid.rejected(new Error("API unavailable"), "request-1", "EMP-003");
-    const state = reducer(loaded, failed);
+  it("applies backend-confirmed employee edits and deletion", () => {
+    const loaded = reducer(undefined, fetchEmployees.fulfilled([employee], "", undefined));
+    const edited = { ...employee, role: "Senior analyst" };
+    const afterEdit = reducer(loaded, updateEmployee.fulfilled(edited, "request-1", {
+      id: employee.id,
+      employee: { ...employee, role: "Senior analyst" }
+    }));
+    const afterDelete = reducer(afterEdit, deleteEmployee.fulfilled(employee.id, "request-2", employee.id));
 
-    expect(state.employees[0].status).toBe("Pending");
-    expect(state.error).toBe("API unavailable");
+    expect(afterEdit.employees[0].role).toBe("Senior analyst");
+    expect(afterDelete.employees).toEqual([]);
   });
 
-  it("applies backend-confirmed payroll results", () => {
-    const loaded = reducer(undefined, fetchEmployees.fulfilled([{
-      id: "EMP-003", name: "Lana Steiner", role: "Marketing Manager", initials: "LS",
-      salary: 6800, status: "Pending", department: "Marketing"
-    }], "", undefined));
-    const state = reducer(loaded, runPayroll.fulfilled({
-      employees: [{
-        id: "EMP-003", name: "Lana Steiner", role: "Marketing Manager", initials: "LS",
-        salary: 6800, status: "Paid", department: "Marketing"
-      }],
-      updatedCount: 1
-    }, "request-2", undefined));
+  it("keeps a failed employee creation visible as an error", () => {
+    const failed = createEmployee.rejected(new Error("Duplicate employee ID"), "request-3", employee);
+    const state = reducer(undefined, failed);
 
-    expect(state.employees[0].status).toBe("Paid");
+    expect(state.employees).toEqual([]);
+    expect(state.error).toBe("Duplicate employee ID");
   });
 });

@@ -1,13 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Search, Plus, Pencil, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Plus, Pencil, Trash2 } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "../app/hooks";
 import { approveExpense, createExpense, deleteExpense, fetchExpenses, updateExpense } from "../features/expenses/expensesSlice";
 import { fetchEmployees } from "../features/payroll/payrollSlice";
+import { useSearchParams } from "react-router-dom";
+import { useReportingPeriod } from "../app/ReportingPeriodContext";
 import type { Expense } from "../types";
 import StatusPill from "../components/StatusPill";
+import PageHeader from "../components/PageHeader";
+import SearchField from "../components/SearchField";
+import Dialog from "../components/Dialog";
 import { nextAvailableId } from "../ids";
-
-const money = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
+import { formatCurrency, isInReportingPeriod, reportingPeriodLabel } from "../reporting";
 
 const emptyExpense: Expense = {
   id: "",
@@ -20,21 +24,27 @@ const emptyExpense: Expense = {
 };
 
 export default function Expenses() {
-  const [query, setQuery] = useState("");
+  const [searchParams] = useSearchParams();
+  const [query, setQuery] = useState(() => searchParams.get("search") ?? "");
   const [editing, setEditing] = useState<Expense | null>(null);
   const [form, setForm] = useState<Expense>(emptyExpense);
   const [isOpen, setIsOpen] = useState(false);
   const expenses = useAppSelector(s => s.expenses.items);
+  const loading = useAppSelector(s => s.expenses.loading);
   const employees = useAppSelector(s => s.payroll.employees);
   const error = useAppSelector(s => s.expenses.error);
   const dispatch = useAppDispatch();
+  const { period } = useReportingPeriod();
 
   useEffect(() => {
     dispatch(fetchExpenses());
     dispatch(fetchEmployees());
   }, [dispatch]);
+  useEffect(() => { setQuery(searchParams.get("search") ?? ""); }, [searchParams]);
+  const closeModal = useCallback(() => setIsOpen(false), []);
 
-  const filtered = expenses.filter(e =>
+  const periodExpenses = expenses.filter(expense => isInReportingPeriod(expense.date, period));
+  const filtered = periodExpenses.filter(e =>
     `${e.title} ${e.category} ${e.employeeName ?? ""}`.toLowerCase().includes(query.toLowerCase())
   );
 
@@ -71,20 +81,23 @@ export default function Expenses() {
 
   return (
     <div className="page-content">
-      <div className="welcome-row">
-        <div><h2>Expenses</h2><p>Review, approve and track team spending.</p></div>
-        <button className="primary-button" onClick={openAdd}><Plus size={16} /> Add expense</button>
-      </div>
+      <PageHeader
+        eyebrow="SPEND MANAGEMENT"
+        title="Expenses"
+        description="Review, approve and track team spending."
+        actions={<button className="primary-button" type="button" onClick={openAdd}><Plus size={16} /> Add expense</button>}
+      />
       <section className="panel">
         <div className="panel-heading">
-          <div><h3>All expenses <span className="count-badge">{expenses.length}</span></h3><p>December 2026 · All departments</p></div>
-          <label className="search-box table-search"><Search size={16} /><span className="sr-only">Filter expenses</span><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search expenses..." /></label>
+          <div><h3>All expenses <span className="count-badge">{periodExpenses.length}</span></h3><p>{reportingPeriodLabel(period)} · All departments</p></div>
+          <SearchField label="Filter expenses" value={query} onChange={setQuery} placeholder="Search expenses..." />
         </div>
         <div className="table-wrap">
           <table>
             <caption className="sr-only">Expense claims and approval status</caption>
             <thead><tr><th>DESCRIPTION</th><th>CATEGORY</th><th>EMPLOYEE</th><th>DATE</th><th>AMOUNT</th><th>STATUS</th><th>ACTION</th></tr></thead>
             <tbody>
+              {loading && expenses.length === 0 && <tr><td colSpan={7} className="empty-state">Loading expenses…</td></tr>}
               {error && <tr><td colSpan={7} role="alert" className="empty-state">{error}</td></tr>}
               {filtered.map(item => (
                 <tr key={item.id}>
@@ -92,7 +105,7 @@ export default function Expenses() {
                   <td>{item.category}</td>
                   <td>{item.employeeName ?? "—"}</td>
                   <td>{new Date(`${item.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</td>
-                  <td className="amount">{money(item.amount)}</td>
+                  <td className="amount">{formatCurrency(item.amount)}</td>
                   <td><StatusPill status={item.status} /></td>
                   <td>
                     <div className="row-actions">
@@ -105,16 +118,19 @@ export default function Expenses() {
                   </td>
                 </tr>
               ))}
-              {filtered.length === 0 && <tr><td colSpan={7} className="empty-state">No expenses found.</td></tr>}
+              {!loading && !error && filtered.length === 0 && <tr><td colSpan={7} className="empty-state">{query ? "No expenses match your search." : "No expense records in this reporting period."}</td></tr>}
             </tbody>
           </table>
         </div>
       </section>
 
       {isOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setIsOpen(false); }}>
-          <form className="crud-modal" onSubmit={saveExpense}>
-            <div className="modal-heading"><div><h3>{editing ? "Edit expense" : "Add expense"}</h3><p>{editing ? "Update expense details." : "Record a new employee expense."}</p></div><button type="button" className="modal-close" onClick={() => setIsOpen(false)} aria-label="Close">×</button></div>
+        <Dialog
+          title={editing ? "Edit expense" : "Add expense"}
+          description={editing ? "Update expense details." : "Record a new employee expense."}
+          onClose={closeModal}
+        >
+          <form className="dialog-form" onSubmit={saveExpense}>
             <div className="form-grid">
               <label>Expense ID<input required readOnly={Boolean(editing)} value={form.id} onChange={e => setForm({ ...form, id: e.target.value.toUpperCase() })} /></label>
               <label>Description<input required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} /></label>
@@ -124,9 +140,9 @@ export default function Expenses() {
               <label>Amount<input required type="number" min="0" step="0.01" value={form.amount} onChange={e => setForm({ ...form, amount: Number(e.target.value) })} /></label>
               <label>Status<select value={form.status} onChange={e => setForm({ ...form, status: e.target.value as Expense["status"] })}><option>Pending</option><option>Approved</option><option>Rejected</option></select></label>
             </div>
-            <div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setIsOpen(false)}>Cancel</button><button type="submit" className="primary-button">Save expense</button></div>
+            <div className="modal-actions"><button type="button" className="cancel-button" onClick={closeModal}>Cancel</button><button type="submit" className="primary-button">Save expense</button></div>
           </form>
-        </div>
+        </Dialog>
       )}
     </div>
   );
