@@ -10,31 +10,60 @@ import { isSupportedCurrencyCode } from "./currency-utils.js";
 import { createBudgetRouter } from "./budget-routes.js";
 import { createOrganizationRouter } from "./organization-routes.js";
 import { createPayrollRouter } from "./payroll-routes.js";
+import {
+  authorizeBusinessRequest,
+  createAuthRouter,
+  createAuthenticationMiddleware
+} from "./auth.js";
+import { createTenantAwarePool } from "./security-context.js";
+import type { RequestHandler } from "express";
 
 const port = Number(process.env.PORT ?? 3001);
 type ApiDatabase = Pick<Pool, "query" | "connect">;
+type AppOptions = {
+  authenticationMiddleware?: RequestHandler;
+};
 const configuredOrigins = process.env.CORS_ORIGIN?.split(",").map(origin => origin.trim()).filter(Boolean);
 const corsOrigins = configuredOrigins?.length
   ? configuredOrigins
   : ["http://localhost:5173", "http://127.0.0.1:5173"];
 
-export function createApp(database: ApiDatabase = pool) {
+export function createApp(baseDatabase: ApiDatabase = pool, options: AppOptions = {}) {
   const app = express();
-  app.use(cors({ origin: corsOrigins }));
-  app.use(express.json());
-  app.use("/api", createCurrencyRouter(database));
-  app.use("/api", createBudgetRouter(database));
-  app.use("/api", createOrganizationRouter(database));
-  app.use("/api", createPayrollRouter(database));
+  const allowedOrigins = new Set(corsOrigins);
+  const database = createTenantAwarePool(baseDatabase);
+  app.use(cors({
+    origin: corsOrigins,
+    credentials: true,
+    allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Workspace-Id"],
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+  }));
+  app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", async (_req, res, next) => {
     try {
-      await database.query("SELECT 1");
+      await baseDatabase.query("SELECT 1");
       res.json({ status: "ok", database: "connected" });
     } catch (error) {
       next(error);
     }
   });
+
+  app.use("/api/auth", createAuthRouter(
+    baseDatabase,
+    database,
+    allowedOrigins,
+    process.env.FRONTEND_URL ?? "http://localhost:5173"
+  ));
+  app.use(
+    "/api",
+    options.authenticationMiddleware ?? createAuthenticationMiddleware(baseDatabase, allowedOrigins)
+  );
+  app.use("/api", authorizeBusinessRequest);
+  app.use("/api", createCurrencyRouter(database));
+  app.use("/api", createBudgetRouter(database));
+  app.use("/api", createOrganizationRouter(database));
+  app.use("/api", createPayrollRouter(database));
 
   app.get("/api/employees", async (_req, res, next) => {
     try {
@@ -196,11 +225,19 @@ export function createApp(database: ApiDatabase = pool) {
         res.status(400).json({ message: "Invalid expense data" });
         return;
       }
+      const employeeId = req.auth?.role === "employee"
+        ? req.auth.employeeId
+        : expense.employeeId;
+      if (req.auth?.role === "employee" && (!employeeId ||
+        (expense.employeeId !== null && expense.employeeId !== employeeId))) {
+        res.status(403).json({ message: "You can only submit expenses for your linked employee account" });
+        return;
+      }
       await database.query(
         `INSERT INTO expenses (id, title, category, date, amount, currency_code, status, employee_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING *`,
-        [expense.id, expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.status, expense.employeeId]
+        [expense.id, expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.status, employeeId]
       );
       const saved = await getExpenseById(database, expense.id);
       res.status(201).json(saved);
@@ -216,23 +253,26 @@ export function createApp(database: ApiDatabase = pool) {
   app.post("/api/expenses/:id/decision", async (req, res, next) => {
     try {
       const decision = req.body?.decision;
-      const reviewerName = requiredText(req.body?.reviewerName);
+      const reviewerName = req.auth?.displayName;
       const comment = requiredText(req.body?.comment) ?? null;
       if ((decision !== "Approved" && decision !== "Rejected") || !reviewerName || (decision === "Rejected" && !comment)) {
-        res.status(400).json({ message: "Choose approve or reject and provide a reviewer name; rejections require a reason" });
+        res.status(400).json({ message: "Choose approve or reject; rejections require a reason" });
         return;
       }
       const saved = await inTransaction(database, async client => {
-        const existing = await client.query("SELECT id, status FROM expenses WHERE id = $1 FOR UPDATE", [req.params.id]);
+        const existing = await client.query("SELECT id, status, employee_id FROM expenses WHERE id = $1 FOR UPDATE", [req.params.id]);
         if (!existing.rows[0]) throw Object.assign(new Error("Expense not found"), { status: 404 });
         if (existing.rows[0].status !== "Pending") {
           throw Object.assign(new Error("Only pending expenses can be reviewed"), { status: 409 });
         }
+        if (req.auth?.employeeId && existing.rows[0].employee_id === req.auth.employeeId) {
+          throw Object.assign(new Error("You cannot review your own expense"), { status: 403 });
+        }
         await client.query("UPDATE expenses SET status = $1 WHERE id = $2", [decision, req.params.id]);
         await client.query(
-          `INSERT INTO expense_approvals (id, expense_id, action, reviewer_name, comment)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [`EXP-REV-${randomUUID()}`, req.params.id, decision.toLowerCase(), reviewerName, comment]
+          `INSERT INTO expense_approvals (id, expense_id, action, reviewer_name, comment, actor_id)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [`EXP-REV-${randomUUID()}`, req.params.id, decision.toLowerCase(), reviewerName, comment, req.auth?.userId ?? null]
         );
         return getExpenseById(client, req.params.id);
       });
@@ -258,12 +298,22 @@ export function createApp(database: ApiDatabase = pool) {
         res.status(409).json({ message: "Only pending expenses can be edited" });
         return;
       }
+      if (req.auth?.role === "employee" && expense.employeeId !== null &&
+        expense.employeeId !== req.auth.employeeId) {
+        res.status(403).json({ message: "You can only edit expenses linked to your employee account" });
+        return;
+      }
+      const employeeId = req.auth?.role === "employee" ? req.auth.employeeId : expense.employeeId;
+      if (req.auth?.role === "employee" && !employeeId) {
+        res.status(403).json({ message: "Your account is not linked to an employee record" });
+        return;
+      }
       const result = await database.query(
         `UPDATE expenses
          SET title = $1, category = $2, date = $3, amount = $4, currency_code = $5, employee_id = $6
          WHERE id = $7 AND status = 'Pending'
          RETURNING *`,
-        [expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.employeeId, req.params.id]
+        [expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, employeeId, req.params.id]
       );
       if (result.rowCount === 0) {
         res.status(409).json({ message: "Expense is no longer editable" });

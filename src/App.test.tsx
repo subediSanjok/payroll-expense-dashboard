@@ -8,6 +8,7 @@ import App from "./App";
 
 jest.mock("./api", () => ({
   api: {
+    getAuthSession: jest.fn(),
     getEmployees: jest.fn(),
     getExpenses: jest.fn(),
     getLegalEntities: jest.fn(),
@@ -20,8 +21,12 @@ jest.mock("./api", () => ({
     getCompensationComponents: jest.fn(),
     getPayrollPeriods: jest.fn(),
     getPayrollHistory: jest.fn(),
-    getBudgetAnalysis: jest.fn()
-  }
+    getBudgetAnalysis: jest.fn(),
+    getWorkspace: jest.fn(),
+    getMembers: jest.fn(),
+    getAuditEvents: jest.fn()
+  },
+  setApiSecurityContext: jest.fn()
 }));
 
 const employee = {
@@ -55,6 +60,19 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/");
   window.localStorage.clear();
   jest.clearAllMocks();
+  (api.getAuthSession as jest.Mock).mockResolvedValue({
+    user: { id: "USR-1", email: "owner@example.test", displayName: "Workspace Owner" },
+    workspaces: [{ id: "WS-DEFAULT", name: "Test workspace", role: "owner" }],
+    selectedWorkspaceId: "WS-DEFAULT",
+    csrfToken: "test-csrf",
+    role: "owner",
+    entityIds: [],
+    allEntities: true,
+    expiresAt: null
+  });
+  (api.getWorkspace as jest.Mock).mockResolvedValue({ id: "WS-DEFAULT", name: "Test workspace", created_at: "" });
+  (api.getMembers as jest.Mock).mockResolvedValue([]);
+  (api.getAuditEvents as jest.Mock).mockResolvedValue([]);
   (api.getEmployees as jest.Mock).mockResolvedValue([employee]);
   (api.getExpenses as jest.Mock).mockResolvedValue([expense]);
   (api.getLegalEntities as jest.Mock).mockResolvedValue([]);

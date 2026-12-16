@@ -165,7 +165,7 @@ export function createBudgetRouter(database: BudgetDatabase) {
     const amount = currencyCode && isSupportedCurrencyCode(currencyCode)
       ? amountValue(body.amount, currencyCode)
       : null;
-    const createdBy = text(body.createdBy);
+    const createdBy = request.auth?.displayName ?? null;
     if (
       !category || category.length > 100 ||
       (rawEntityId != null && rawEntityId !== "" && !legalEntityId) ||

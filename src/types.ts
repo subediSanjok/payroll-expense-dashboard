@@ -106,7 +106,7 @@ export type PayrollApproval = {
   actorName: string;
   comment: string | null;
   createdAt: string;
-  identityVerified: false;
+  identityVerified: boolean;
 };
 export type PayrollItemComponent = {
   id: string;

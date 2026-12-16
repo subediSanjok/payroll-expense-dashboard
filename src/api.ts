@@ -12,13 +12,51 @@ import type {
   ReportingConversion
 } from "./types";
 
+export type AuthSession = {
+  user: { id: string; email: string; displayName: string };
+  workspaces: Array<{ id: string; name: string; role: string }>;
+  selectedWorkspaceId: string;
+  csrfToken: string;
+  role: string;
+  entityIds: string[];
+  allEntities: boolean;
+  expiresAt: string | null;
+};
+
+export type WorkspaceMember = {
+  id: string;
+  email: string;
+  displayName: string;
+  status: "active" | "disabled";
+  role: string;
+  employeeId: string | null;
+  allEntities: boolean;
+  entityIds: string[];
+  createdAt: string;
+};
+
 const configuredApiUrl = typeof __API_URL__ === "undefined" ? "" : __API_URL__;
 const API_URL = (configuredApiUrl || "http://localhost:3001").replace(/\/$/, "");
+let activeCsrfToken: string | null = null;
+let activeWorkspaceId: string | null = (() => {
+  try {
+    return sessionStorage.getItem("payday.workspaceId");
+  } catch {
+    return null;
+  }
+})();
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+  headers.set("Content-Type", "application/json");
+  if (activeWorkspaceId) headers.set("X-Workspace-Id", activeWorkspaceId);
+  if (activeCsrfToken && options?.method && !["GET", "HEAD", "OPTIONS"].includes(options.method.toUpperCase())) {
+    headers.set("X-CSRF-Token", activeCsrfToken);
+  }
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers }
+    credentials: "include",
+    headers
   });
 
   if (!response.ok) {
@@ -29,7 +67,63 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export function setApiSecurityContext(workspaceId: string | null, csrfToken: string | null) {
+  activeWorkspaceId = workspaceId;
+  activeCsrfToken = csrfToken;
+  try {
+    if (workspaceId) sessionStorage.setItem("payday.workspaceId", workspaceId);
+    else sessionStorage.removeItem("payday.workspaceId");
+  } catch {
+    activeWorkspaceId = workspaceId;
+  }
+}
+
 export const api = {
+  getAuthSession: () => request<AuthSession>("/api/auth/session"),
+  login: (email: string, password: string) =>
+    request<Pick<AuthSession, "user" | "workspaces" | "selectedWorkspaceId" | "csrfToken">>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password })
+    }),
+  bootstrapOwner: (input: { displayName: string; email: string; password: string; setupToken: string; workspaceName: string }) =>
+    request<Pick<AuthSession, "user" | "workspaces" | "selectedWorkspaceId" | "csrfToken">>("/api/auth/bootstrap", {
+      method: "POST",
+      body: JSON.stringify(input)
+    }),
+  acceptInvitation: (input: { token: string; password: string; displayName?: string }) =>
+    request<Pick<AuthSession, "user" | "workspaces" | "selectedWorkspaceId" | "csrfToken">>("/api/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify(input)
+    }),
+  completePasswordReset: (token: string, password: string) =>
+    request<{ message: string }>("/api/auth/password-reset/complete", {
+      method: "POST", body: JSON.stringify({ token, password })
+    }),
+  logout: () => request<{ message: string }>("/api/auth/logout", { method: "POST" }),
+  getWorkspace: () => request<{ id: string; name: string; created_at: string }>("/api/auth/workspace"),
+  updateWorkspace: (name: string) =>
+    request<{ id: string; name: string; created_at: string }>("/api/auth/workspace", {
+      method: "PATCH", body: JSON.stringify({ name })
+    }),
+  createWorkspace: (name: string) =>
+    request<{ id: string; name: string; role: string }>("/api/auth/workspaces", {
+      method: "POST", body: JSON.stringify({ name })
+    }),
+  getMembers: () => request<WorkspaceMember[]>("/api/auth/members"),
+  createInvitation: (input: { email: string; role: string; allEntities: boolean; entityIds: string[]; employeeId?: string }) =>
+    request<{ id: string; email: string; role: string; expiresAt: string; inviteUrl: string; token: string }>(
+      "/api/auth/invitations", { method: "POST", body: JSON.stringify(input) }
+    ),
+  createPasswordReset: (userId: string) =>
+    request<{ resetUrl: string; expiresAt: string }>(`/api/auth/members/${encodeURIComponent(userId)}/password-reset`, {
+      method: "POST"
+    }),
+  updateMemberRole: (userId: string, input: { role: string; allEntities: boolean; entityIds: string[] }) =>
+    request<{ message: string }>(`/api/auth/members/${encodeURIComponent(userId)}/role`, {
+      method: "PATCH", body: JSON.stringify(input)
+    }),
+  getAuditEvents: (limit = 100) =>
+    request<Array<Record<string, unknown>>>(`/api/auth/audit-events?limit=${encodeURIComponent(String(limit))}`),
   getEmployees: () => request<Employee[]>("/api/employees"),
   createEmployee: (employee: Employee) =>
     request<Employee>("/api/employees", { method: "POST", body: JSON.stringify(employee) }),

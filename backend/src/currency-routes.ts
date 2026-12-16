@@ -186,7 +186,7 @@ export function createCurrencyRouter(database: CurrencyDatabase) {
     const result = await database.query(
       `INSERT INTO workspace_settings (setting_key, setting_value, updated_at)
        VALUES ('reporting_currency', $1, now())
-       ON CONFLICT (setting_key) DO UPDATE
+       ON CONFLICT (workspace_id, setting_key) DO UPDATE
        SET setting_value = EXCLUDED.setting_value, updated_at = now()
        RETURNING setting_value`,
       [code]

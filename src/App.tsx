@@ -6,6 +6,8 @@ import { ReportingPeriodProvider } from "./app/ReportingPeriodContext";
 import { useAppDispatch } from "./app/hooks";
 import { fetchEmployees } from "./features/payroll/payrollSlice";
 import { fetchExpenses } from "./features/expenses/expensesSlice";
+import { AuthProvider, useAuth } from "./app/AuthContext";
+import AuthScreen from "./pages/AuthScreen";
 
 const Overview = lazy(() => import("./pages/Overview"));
 const Employees = lazy(() => import("./pages/Employees"));
@@ -19,6 +21,7 @@ const Help = lazy(() => import("./pages/Help"));
 function Shell() {
   const location = useLocation();
   const dispatch = useAppDispatch();
+  const { session, loading, error: authError } = useAuth();
   const titles: Record<string, string> = {
     "/": "Overview",
     "/employees": "Employees",
@@ -42,14 +45,29 @@ function Shell() {
     document.title = `${title} · Payday`;
   }, [title]);
 
+  if (loading) {
+    return <div className="loading auth-loading" role="status">Checking your secure session…</div>;
+  }
+  if (!session) return <AuthScreen />;
+  if (session.role === "employee" && location.pathname === "/") {
+    return <Navigate to="/expenses" replace />;
+  }
+
+  const canView = session.role === "employee"
+    ? ["/expenses", "/employees", "/help"].includes(location.pathname)
+    : session.role === "approver"
+      ? ["/", "/expenses", "/payroll", "/budgets", "/help"].includes(location.pathname)
+      : true;
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <Sidebar />
       <main id="main-content" className="main-area">
         <Topbar title={title} />
+        {authError && <p className="notice-error auth-global-error" role="alert">{authError}</p>}
         <Suspense fallback={<div className="loading" role="status">Loading your workspace…</div>}>
-          <Routes>
+          {canView ? <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/employees" element={<Employees />} />
             <Route path="/compensation" element={<Compensation />} />
@@ -59,7 +77,7 @@ function Shell() {
             <Route path="/settings" element={<Settings />} />
             <Route path="/help" element={<Help />} />
             <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          </Routes> : <section className="page-content"><p className="notice-error" role="alert">Your workspace role does not grant access to this page.</p></section>}
         </Suspense>
       </main>
     </div>
@@ -68,10 +86,12 @@ function Shell() {
 
 export default function App() {
   return (
-    <ReportingPeriodProvider>
-      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <Shell />
-      </BrowserRouter>
-    </ReportingPeriodProvider>
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <AuthProvider>
+        <ReportingPeriodProvider>
+          <Shell />
+        </ReportingPeriodProvider>
+      </AuthProvider>
+    </BrowserRouter>
   );
 }

@@ -1,5 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { configureStore } from "@reduxjs/toolkit";
+import { Provider } from "react-redux";
 import { api } from "../api";
+import payrollReducer from "../features/payroll/payrollSlice";
+import expensesReducer from "../features/expenses/expensesSlice";
+import { ReportingPeriodProvider } from "../app/ReportingPeriodContext";
 import Settings from "./Settings";
 
 jest.mock("../api", () => ({
@@ -10,8 +15,27 @@ jest.mock("../api", () => ({
     getReportingCurrency: jest.fn(),
     updateReportingCurrency: jest.fn(),
     createExchangeRate: jest.fn(),
-    createDepartment: jest.fn()
+    createDepartment: jest.fn(),
+    getWorkspace: jest.fn(),
+    getMembers: jest.fn(),
+    getAuditEvents: jest.fn()
   }
+}));
+
+jest.mock("../app/AuthContext", () => ({
+  useAuth: () => ({
+    session: {
+      user: { id: "USR-1", email: "owner@example.test", displayName: "Owner" },
+      workspaces: [{ id: "WS-DEFAULT", name: "Test", role: "owner" }],
+      selectedWorkspaceId: "WS-DEFAULT",
+      csrfToken: "test",
+      role: "owner",
+      entityIds: [],
+      allEntities: true,
+      expiresAt: null
+    },
+    refreshSession: jest.fn().mockResolvedValue(null)
+  })
 }));
 
 beforeEach(() => {
@@ -22,10 +46,18 @@ beforeEach(() => {
   (api.getReportingCurrency as jest.Mock).mockResolvedValue({ currencyCode: "USD" });
   (api.updateReportingCurrency as jest.Mock).mockImplementation(async currencyCode => ({ currencyCode }));
   (api.createExchangeRate as jest.Mock).mockImplementation(async rate => ({ id: "FX-1", ...rate, createdAt: "" }));
+  (api.getWorkspace as jest.Mock).mockResolvedValue({ id: "WS-DEFAULT", name: "Test", created_at: "" });
+  (api.getMembers as jest.Mock).mockResolvedValue([]);
+  (api.getAuditEvents as jest.Mock).mockResolvedValue([]);
 });
 
+function renderSettings() {
+  const store = configureStore({ reducer: { payroll: payrollReducer, expenses: expensesReducer } });
+  return render(<Provider store={store}><ReportingPeriodProvider><Settings /></ReportingPeriodProvider></Provider>);
+}
+
 it("saves reporting currency and records a dated user-attested rate with its source", async () => {
-  render(<Settings />);
+  renderSettings();
   const currencyInput = await screen.findByRole("textbox", { name: "Reporting currency code" });
   fireEvent.change(currencyInput, { target: { value: "EUR" } });
   fireEvent.click(screen.getByRole("button", { name: "Save currency" }));

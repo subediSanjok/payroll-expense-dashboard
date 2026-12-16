@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import Decimal from "decimal.js";
-import { ArrowRight, ArrowUpRight, Clock3, Download, ReceiptText, UsersRound, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, ArrowUpRight, Clock3, Download, ReceiptText, UsersRound, Wallet } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAppDispatch, useAppSelector } from "../app/hooks";
 import { api } from "../api";
@@ -11,6 +11,8 @@ import StatCard from "../components/StatCard";
 import PageHeader from "../components/PageHeader";
 import { buildOverviewCsv } from "../reports";
 import { formatCurrency, isInReportingPeriod, reportingPeriodLabel, sumMoney } from "../reporting";
+import { useAuth } from "../app/AuthContext";
+import { buildFinancialIntelligence, type FinancialIntelligence } from "../financial-intelligence";
 import type { ReportingConversion } from "../types";
 
 const chartColors = ["#7466e8", "#32b8a6", "#f0a35e", "#6a9fe8", "#db76a8"];
@@ -20,15 +22,44 @@ export default function Overview() {
   const employees = useAppSelector(state => state.payroll.employees);
   const expenses = useAppSelector(state => state.expenses.items);
   const { period } = useReportingPeriod();
+  const { session } = useAuth();
   const [reportingCurrency, setReportingCurrency] = useState("USD");
   const [conversions, setConversions] = useState<Record<string, ReportingConversion>>({});
   const [conversionLoading, setConversionLoading] = useState(true);
   const [conversionError, setConversionError] = useState<string | null>(null);
+  const [payrollPeriods, setPayrollPeriods] = useState<Awaited<ReturnType<typeof api.getPayrollPeriods>>>([]);
+  const [budgetAnalysis, setBudgetAnalysis] = useState<Awaited<ReturnType<typeof api.getBudgetAnalysis>> | null>(null);
+  const [intelligenceError, setIntelligenceError] = useState<string | null>(null);
+  const [intelligenceLoading, setIntelligenceLoading] = useState(true);
 
   useEffect(() => {
     dispatch(fetchEmployees());
     dispatch(fetchExpenses());
   }, [dispatch]);
+
+  useEffect(() => {
+    let active = true;
+    const month = period === "all" ? new Date().toISOString().slice(0, 7) : period;
+    setIntelligenceLoading(true);
+    setIntelligenceError(null);
+    const isEmployee = session?.role === "employee";
+    Promise.all([
+      isEmployee ? Promise.resolve([]) : api.getPayrollPeriods(),
+      isEmployee ? Promise.resolve(null) : api.getBudgetAnalysis(month)
+    ]).then(([periods, analysis]) => {
+      if (!active) return;
+      setPayrollPeriods(periods);
+      setBudgetAnalysis(analysis);
+    }).catch(reason => {
+      if (!active) return;
+      setIntelligenceError(reason instanceof Error ? reason.message : "Could not load financial intelligence");
+      setPayrollPeriods([]);
+      setBudgetAnalysis(null);
+    }).finally(() => {
+      if (active) setIntelligenceLoading(false);
+    });
+    return () => { active = false; };
+  }, [period, session?.role, session?.selectedWorkspaceId]);
 
   useEffect(() => {
     let active = true;
@@ -98,6 +129,10 @@ export default function Overview() {
   const reportWidth = (amount: string) => expenseTotal && new Decimal(expenseTotal).gt(0)
     ? new Decimal(amount).div(expenseTotal).mul(100).toNumber()
     : 0;
+  const intelligenceMonth = period === "all" ? new Date().toISOString().slice(0, 7) : period;
+  const intelligence: FinancialIntelligence = buildFinancialIntelligence(
+    expenses, budgetAnalysis, payrollPeriods, intelligenceMonth
+  );
 
   function exportReport() {
     const blob = new Blob([buildOverviewCsv(employees, periodExpenses)], { type: "text/csv;charset=utf-8" });
@@ -137,6 +172,35 @@ export default function Overview() {
             : null}
       {!conversionLoading && (payrollRatesReady === false || expenseRatesReady === false) && !conversionError &&
         <p className="notice-error" role="status">A dated exchange rate is missing for at least one amount. Converted totals are withheld rather than mixing currencies.</p>}
+
+      <section className="panel intelligence-panel" aria-labelledby="intelligence-heading">
+        <div className="panel-heading">
+          <div><h3 id="intelligence-heading">Financial intelligence</h3><p>Rule-based review signals from workspace activity · {intelligenceMonth}</p></div>
+          <Link to="/budgets" className="text-link">Review reports <ArrowUpRight size={15} /></Link>
+        </div>
+        {intelligenceError
+          ? <p className="notice-error" role="alert">{intelligenceError}</p>
+          : <div className="intelligence-content">
+            <div className="intelligence-metrics" aria-label="Financial review indicators">
+              <div><strong>{intelligenceLoading ? "…" : intelligence.budgetRisks}</strong><span>Budget signals</span></div>
+              <div><strong>{intelligenceLoading ? "…" : intelligence.pendingApprovals}</strong><span>Awaiting approval</span></div>
+              <div><strong>{intelligenceLoading ? "…" : intelligence.duplicateGroups}</strong><span>Possible duplicates</span></div>
+              <div><strong>{intelligenceLoading ? "…" : intelligence.unusualExpenses}</strong><span>Unusual expenses</span></div>
+            </div>
+            {!intelligenceLoading && <div className="intelligence-alerts" aria-live="polite">
+              {intelligence.insights.length
+                ? intelligence.insights.map(insight => (
+                  <Link className={`intelligence-alert ${insight.severity}`} to={insight.href} key={insight.id}>
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <span><strong>{insight.title}</strong><small>{insight.description}</small></span>
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </Link>
+                ))
+                : <p className="intelligence-empty">No budget risks, duplicate claims, or unusual approved expenses were detected for this period.</p>}
+            </div>}
+            {period === "all" && <p className="intelligence-footnote">For “all recorded time,” budget and approval signals use the current month; duplicate and unusual-expense checks use available history.</p>}
+          </div>}
+      </section>
 
       <div className="content-grid">
         <section className="panel data-panel">

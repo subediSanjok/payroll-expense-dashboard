@@ -266,7 +266,7 @@ async function readPeriodDetail(database: QueryExecutor, periodId: string) {
     actorName: row.actor_name,
     comment: row.comment,
     createdAt: row.created_at,
-    identityVerified: false
+    identityVerified: row.actor_id != null
   }));
   return { ...period, items, approvals };
 }
@@ -363,9 +363,9 @@ export function createPayrollRouter(database: PayrollDatabase) {
   }));
 
   router.post("/compensation-components/:id/review", asyncRoute(async (request, response) => {
-    const reviewerName = isRecord(request.body) ? text(request.body.reviewerName) : null;
+    const reviewerName = request.auth?.displayName ?? null;
     const componentId = getRouteId(request);
-    if (!reviewerName) throw new HttpError(400, "Reviewer name is required");
+    if (!reviewerName || !request.auth) throw new HttpError(401, "Authentication required");
     const result = await database.query(
       `UPDATE employee_compensation_components
        SET status = 'reviewed', reviewed_by = $1, reviewed_at = now()
@@ -416,10 +416,15 @@ export function createPayrollRouter(database: PayrollDatabase) {
     }
     const result = await database.query(
       `INSERT INTO payroll_periods (
-         id, legal_entity_id, name, frequency, start_date, end_date, pay_date, status
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft')
+         id, legal_entity_id, name, frequency, start_date, end_date, pay_date, status,
+         created_by, created_by_user_id
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft', $8, $9)
        RETURNING *`,
-      [id("PER"), period.legalEntityId, period.name, period.frequency, period.startDate, period.endDate, period.payDate]
+      [
+        id("PER"), period.legalEntityId, period.name, period.frequency,
+        period.startDate, period.endDate, period.payDate,
+        request.auth?.displayName ?? null, request.auth?.userId ?? null
+      ]
     );
     const created = await readPeriod(database, String(result.rows[0].id));
     response.status(201).json({ ...created, items: [], approvals: [] });
@@ -560,9 +565,10 @@ export function createPayrollRouter(database: PayrollDatabase) {
 
   router.post("/payroll/periods/:id/submit", asyncRoute(async (request, response) => {
     const periodId = getRouteId(request);
-    const actorName = isRecord(request.body) ? text(request.body.actorName) : null;
+    const actorName = request.auth?.displayName;
+    const actorId = request.auth?.userId;
     const comment = isRecord(request.body) ? text(request.body.comment) : null;
-    if (!actorName) throw new HttpError(400, "Submitter name is required");
+    if (!actorName || !actorId) throw new HttpError(401, "Authentication required");
     const detail = await transaction(database, async client => {
       const periodResult = await client.query(
         "SELECT id, status FROM payroll_periods WHERE id = $1 FOR UPDATE",
@@ -577,9 +583,9 @@ export function createPayrollRouter(database: PayrollDatabase) {
         [periodId]
       );
       await client.query(
-        `INSERT INTO payroll_approvals (id, payroll_period_id, action, actor_name, comment)
-         VALUES ($1, $2, 'submitted', $3, $4)`,
-        [id("APR"), periodId, actorName, comment]
+        `INSERT INTO payroll_approvals (id, payroll_period_id, action, actor_name, comment, actor_id)
+         VALUES ($1, $2, 'submitted', $3, $4, $5)`,
+        [id("APR"), periodId, actorName, comment, actorId]
       );
       return readPeriodDetail(client, periodId);
     });
@@ -588,13 +594,13 @@ export function createPayrollRouter(database: PayrollDatabase) {
 
   router.post("/payroll/periods/:id/approve", asyncRoute(async (request, response) => {
     const periodId = getRouteId(request);
-    await decidePeriod(database, periodId, request.body, "approved");
+    await decidePeriod(database, periodId, request.body, "approved", request.auth);
     response.json(await readPeriodDetail(database, periodId));
   }));
 
   router.post("/payroll/periods/:id/reject", asyncRoute(async (request, response) => {
     const periodId = getRouteId(request);
-    await decidePeriod(database, periodId, request.body, "rejected");
+    await decidePeriod(database, periodId, request.body, "rejected", request.auth);
     response.json(await readPeriodDetail(database, periodId));
   }));
 
@@ -628,31 +634,36 @@ async function decidePeriod(
   database: PayrollDatabase,
   periodId: string,
   body: unknown,
-  decision: "approved" | "rejected"
+  decision: "approved" | "rejected",
+  actor: Request["auth"]
 ) {
   if (!isRecord(body)) throw new HttpError(400, "Approval details are required");
-  const actorName = text(body.actorName);
+  const actorName = actor?.displayName;
+  const actorId = actor?.userId;
   const comment = text(body.comment);
-  if (!actorName) throw new HttpError(400, "Reviewer name is required");
+  if (!actorName || !actorId) throw new HttpError(401, "Authentication required");
   if (decision === "rejected" && !comment) throw new HttpError(400, "A rejection reason is required");
 
   await transaction(database, async client => {
     const period = await client.query(
-      "SELECT id, status FROM payroll_periods WHERE id = $1 FOR UPDATE",
+      "SELECT id, status, created_by_user_id FROM payroll_periods WHERE id = $1 FOR UPDATE",
       [periodId]
     );
     if (!period.rows[0]) throw new HttpError(404, "Payroll period not found");
     if (period.rows[0].status !== "pending_approval") {
       throw new HttpError(409, "Only payroll periods awaiting approval can be approved or rejected");
     }
+    if (period.rows[0].created_by_user_id === actorId) {
+      throw new HttpError(403, "The payroll period submitter cannot approve or reject their own period");
+    }
     await client.query(
       "UPDATE payroll_periods SET status = $1, decision_at = now(), rejection_reason = $2 WHERE id = $3",
       [decision, decision === "rejected" ? comment : null, periodId]
     );
     await client.query(
-      `INSERT INTO payroll_approvals (id, payroll_period_id, action, actor_name, comment)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [id("APR"), periodId, decision, actorName, comment]
+      `INSERT INTO payroll_approvals (id, payroll_period_id, action, actor_name, comment, actor_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id("APR"), periodId, decision, actorName, comment, actorId]
     );
   });
 }

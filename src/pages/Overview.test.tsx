@@ -11,8 +11,14 @@ jest.mock("../api", () => ({
   api: {
     getEmployees: jest.fn(),
     getExpenses: jest.fn(),
-    convertForReporting: jest.fn()
+    convertForReporting: jest.fn(),
+    getPayrollPeriods: jest.fn(),
+    getBudgetAnalysis: jest.fn()
   }
+}));
+
+jest.mock("../app/AuthContext", () => ({
+  useAuth: () => ({ session: { role: "owner", selectedWorkspaceId: "WS-DEFAULT" } })
 }));
 
 beforeEach(() => {
@@ -26,6 +32,8 @@ beforeEach(() => {
     { id: "EXP-002", title: "License", category: "Software", date: "2026-12-02", amount: 25, status: "Pending" },
     { id: "EXP-003", title: "Stationery", category: "Office", date: "2026-12-03", amount: 25, status: "Approved" }
   ]);
+  (api.getPayrollPeriods as jest.Mock).mockResolvedValue([]);
+  (api.getBudgetAnalysis as jest.Mock).mockResolvedValue({ periodMonth: "2026-12", reportingCurrency: "USD", items: [] });
   (api.convertForReporting as jest.Mock).mockImplementation(async (items: Array<{ id: string; amount: number | string; effectiveDate: string }>) => ({
     currencyCode: "USD",
     items: items.map(item => ({

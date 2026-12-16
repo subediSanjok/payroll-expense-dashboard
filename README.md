@@ -19,6 +19,8 @@ The preview is a lightweight design mockup included in the repository. Run the a
 - **Payroll periods:** configure supported frequencies, calculate immutable employee/component snapshots, submit for review, record approvals or rejections, and view finalized history.
 - **Expenses:** filter by date, category, status, currency, legal entity, and department; record named approvals or rejections with comments; finalized claims cannot be edited or deleted.
 - **Budgets & reports:** create monthly category budgets globally or per legal entity, compare approved actuals with pending claims, identify unbudgeted spend and missing FX rates, and export CSV/PDF reports.
+- **Financial intelligence:** review workspace-scoped budget risk, pending approvals, possible duplicate claims, and approved expenses above three times their same-category/same-currency 12-month median. Signals are explainable rules for review, not fraud determinations or automated decisions.
+- **Authentication & access:** invite-only local-password accounts, multi-workspace membership, entity-scoped roles, expiring one-time invite/reset links, session revocation on password reset, and workspace audit history.
 - **Exports:** expense exports preserve the original amount and currency, include the reporting-currency conversion and rate provenance, and clearly identify unavailable rates.
 - **No payments:** the application does not connect to a bank, create payment instructions, or initiate money transfers.
 - **Routing:** React Router routes are loaded with `React.lazy` and `Suspense`.
@@ -54,7 +56,8 @@ npm --prefix backend install
 npm run dev:api
 ```
 
-4. In a second terminal, start the frontend:
+4. Visit the frontend and use the owner setup form with `BOOTSTRAP_SETUP_TOKEN` to create the first owner and workspace. Remove or rotate the bootstrap secret after setup. Owners can invite users; invitations and password-reset links are generated for administrators to share manually (no email sender is configured).
+5. In a second terminal, start the frontend:
 
 ```bash
 npm run dev
@@ -66,7 +69,9 @@ The reporting currency and exchange-rate history are configured in Settings. A r
 
 The expense workflow allows one final decision per claim. A reviewer name and a rejection reason are required; reviewer identity is self-reported. Approved expenses count as budget actuals, pending expenses are reported separately, and rejected expenses are excluded. Budgets are monthly, category-based, and may be global or scoped to a legal entity. A budget and entity budget for the same category and month cannot overlap. Each budget line is reported in its configured currency; global totals are not combined across currencies. Unbudgeted expenses use the configured reporting currency. Missing conversion rates are shown as unavailable rather than treated as zero.
 
-The payroll workflow supports monthly, semi-monthly, biweekly, weekly, and custom periods. Statutory rates and formulas are not provided. Statutory components require jurisdiction/source metadata and a recorded reviewer name before calculation, but source authority and reviewer identity are not independently verified. Configure and review country-specific rules with qualified local professionals before using the software for production payroll. The application currently has no authentication or role-based access control; approval names are self-reported.
+The payroll workflow supports monthly, semi-monthly, biweekly, weekly, and custom periods. Statutory rates and formulas are not provided. Statutory components require jurisdiction/source metadata and a recorded reviewer name before calculation, but source authority and reviewer identity are not independently verified. Configure and review country-specific rules with qualified local professionals before using the software for production payroll. Payroll/expense approvals use the authenticated user identity; audit events record the actor and changed field names, not field values.
+
+The API uses a dedicated PostgreSQL application role (`payday_app` in the example configuration) that must be a non-superuser and must not have `BYPASSRLS`; workspace and entity access is enforced with request-scoped PostgreSQL row-level security. Create that role and grant it the required database/schema/table privileges before starting the API. Passwords are hashed with scrypt, session tokens are stored as hashes and issued in HttpOnly cookies, and state-changing browser requests require the CSRF token and an allowed origin. Account invitations and password resets are one-time, expiring links; there is no email delivery provider. Review the migration and deployment configuration in a non-production database before production use.
 
 Migrations run during API startup using a PostgreSQL advisory lock. Deployments should follow the organization’s database backup, change-approval, and rollback procedures; do not point a development instance at production.
 

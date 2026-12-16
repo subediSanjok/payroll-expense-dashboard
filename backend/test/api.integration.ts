@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import type { AddressInfo } from "node:net";
+import type { RequestHandler } from "express";
 import { calculatePayroll, PayrollConfigurationError, type CompensationInput } from "../src/payroll-domain.ts";
 import { summarizeBudget } from "../src/budget-domain.ts";
 import { runMigrations } from "../src/migrations.ts";
@@ -32,6 +33,7 @@ class MemoryDatabase {
     const result = (rows: Row[] = []) => ({ rows: rows.map(row => ({ ...row })), rowCount: rows.length });
 
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return result();
+    if (sql.startsWith("SELECT SET_CONFIG(")) return result([{}]);
     if (sql.startsWith("SELECT CURRENCY_CODE, NAME, COUNTRY_CODE FROM LEGAL_ENTITIES")) {
       const entity = this.legalEntities.find(item => item.id === values[0]);
       return result(entity ? [{
@@ -227,6 +229,12 @@ class MemoryDatabase {
       this.periods.push(period);
       return result([period]);
     }
+    if (sql.startsWith("SELECT ID, STATUS, CREATED_BY_USER_ID FROM PAYROLL_PERIODS")) {
+      const period = this.periods.find(item => item.id === values[0]);
+      return result(period ? [{
+        id: period.id, status: period.status, created_by_user_id: period.created_by_user_id ?? null
+      }] : []);
+    }
     if (sql.startsWith("SELECT ID, STATUS FROM PAYROLL_PERIODS")) {
       const period = this.periods.find(item => item.id === values[0]);
       return result(period ? [{ id: period.id, status: period.status }] : []);
@@ -295,6 +303,12 @@ class MemoryDatabase {
       const approval = { id, payroll_period_id, action, actor_name, comment, created_at: "2026-12-16T00:00:00.000Z" };
       this.approvals.push(approval);
       return result([approval]);
+    }
+    if (sql.startsWith("SELECT ID, STATUS, EMPLOYEE_ID FROM EXPENSES WHERE ID = $1")) {
+      const expense = this.expenses.find(item => item.id === values[0]);
+      return result(expense ? [{
+        id: expense.id, status: expense.status, employee_id: expense.employee_id
+      }] : []);
     }
     if (sql.startsWith("SELECT ID, STATUS FROM EXPENSES WHERE ID = $1")) {
       const expense = this.expenses.find(item => item.id === values[0]);
@@ -471,7 +485,7 @@ class MemoryDatabase {
   }
 }
 
-class CurrencyMemoryDatabase {
+class CurrencyMemoryDatabase extends MemoryDatabase {
   settings = new Map<string, string>([["reporting_currency", "USD"]]);
   rates: Row[] = [];
 
@@ -508,7 +522,7 @@ class CurrencyMemoryDatabase {
         .sort((a, b) => String(b.effective_from).localeCompare(String(a.effective_from)));
       return result(candidates.slice(0, 1));
     }
-    throw new Error(`Unexpected currency SQL in API test: ${sql}`);
+    return super.query(statement, values);
   }
 }
 
@@ -584,8 +598,32 @@ class BudgetMemoryDatabase extends MemoryDatabase {
   }
 }
 
-async function withApi(run: (baseUrl: string) => Promise<void>, database = new MemoryDatabase()) {
-  const server = createApp(database as unknown as Parameters<typeof createApp>[0]).listen(0);
+async function withApi(
+  run: (baseUrl: string) => Promise<void>,
+  database = new MemoryDatabase(),
+  authenticated = true,
+  role = "owner"
+) {
+  const authenticationMiddleware: RequestHandler = (request, _response, next) => {
+    request.auth = {
+      userId: "test-owner",
+      email: "owner@example.test",
+      displayName: "Test Owner",
+      workspaceId: "WS-DEFAULT",
+      workspaceName: "Test workspace",
+      role,
+      employeeId: role === "employee" ? "EMP-001" : null,
+      allEntities: true,
+      entityIds: [],
+      csrfToken: "test-csrf",
+      workspaces: [{ id: "WS-DEFAULT", name: "Test workspace", role: "owner" }]
+    };
+    next();
+  };
+  const server = createApp(
+    database as unknown as Parameters<typeof createApp>[0],
+    authenticated ? { authenticationMiddleware } : {}
+  ).listen(0);
   await once(server, "listening");
   const address = server.address() as AddressInfo;
   try {
@@ -597,6 +635,26 @@ async function withApi(run: (baseUrl: string) => Promise<void>, database = new M
     });
   }
 }
+
+test("requires authentication for business API routes", async () => {
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/employees");
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { message: "Authentication required" });
+  }, new MemoryDatabase(), false);
+});
+
+  test("allows employee reporting conversions but not budget access", async () => {
+    await withApi(async baseUrl => {
+      const conversion = await request(baseUrl, "/api/reporting-conversions", "POST", {
+        items: [{ id: "own-record", amount: "12.34", currencyCode: "USD", effectiveDate: "2026-03-01" }]
+      });
+      assert.equal(conversion.status, 200);
+      const body = await conversion.json() as { items: Row[] };
+      assert.equal(body.items[0].amount, "12.34");
+      assert.equal((await request(baseUrl, "/api/budgets/analysis?month=2026-03")).status, 403);
+    }, new CurrencyMemoryDatabase(), true, "employee");
+  });
 
 async function request(baseUrl: string, path: string, method = "GET", body?: unknown) {
   return fetch(`${baseUrl}${path}`, {
@@ -811,7 +869,7 @@ test("expense endpoints validate, update, and return joined employee data", asyn
 
     assert.equal((await request(baseUrl, "/api/expenses/EXP-001/status", "PATCH", { status: "Approved" })).status, 410);
     assert.equal((await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
-      decision: "Rejected", reviewerName: "", comment: "Not valid"
+      decision: "Rejected", reviewerName: "", comment: ""
     })).status, 400);
     assert.equal((await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
       decision: "Rejected", reviewerName: "Finance reviewer"
@@ -823,7 +881,7 @@ test("expense endpoints validate, update, and return joined employee data", asyn
     assert.equal(approved.status, 200);
     const approvedExpense = await approved.json() as Row;
     assert.equal(approvedExpense.status, "Approved");
-    assert.equal((approvedExpense.review as Row).reviewerName, "Finance reviewer");
+    assert.equal((approvedExpense.review as Row).reviewerName, "Test Owner");
     assert.equal((approvedExpense.review as Row).comment, "Receipt checked");
     assert.equal((await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
       decision: "Rejected", reviewerName: "Second reviewer", comment: "Already approved"
@@ -1092,10 +1150,11 @@ test("runs ordered SQL migrations once and records legacy-safe payroll schema", 
   await runMigrations(database as unknown as Parameters<typeof runMigrations>[0]);
 
   assert.deepEqual([...applied].sort(), [
-    "000_core", "001_employee_payroll", "002_currency_and_exchange_rates", "003_expense_workflows_budgets"
+    "000_core", "001_employee_payroll", "002_currency_and_exchange_rates",
+    "003_expense_workflows_budgets", "004_workspace_security"
   ]);
   assert.equal(releases, 2);
-  assert.equal(statements.filter(statement => statement === "COMMIT").length, 4);
+  assert.equal(statements.filter(statement => statement === "COMMIT").length, 5);
   const payrollMigration = statements.find(statement => statement.includes("INSERT INTO employee_compensation_components")) ?? "";
   assert.match(payrollMigration, /WHERE NOT EXISTS/i);
   assert.match(payrollMigration, /CURRENT_DATE/i);
