@@ -17,6 +17,48 @@ export type Expense = {
   id: string; title: string; category: string; date: string;
   amount: number | string; currencyCode?: string; status: "Approved" | "Pending" | "Rejected";
   employeeId?: string | null; employeeName?: string | null;
+  legalEntityId?: string | null; legalEntityName?: string | null;
+  departmentId?: string | null; departmentName?: string | null;
+  review?: ExpenseReview | null;
+};
+export type ExpenseReview = {
+  action: "approved" | "rejected";
+  reviewerName: string;
+  comment: string | null;
+  reviewedAt: string;
+};
+export type ExpenseDecision = "Approved" | "Rejected";
+export type ExpenseBudget = {
+  id: string;
+  periodMonth: string;
+  category: string;
+  legalEntityId: string | null;
+  legalEntityName: string | null;
+  amount: string;
+  currencyCode: string;
+  createdBy: string | null;
+  createdAt: string;
+};
+export type BudgetAnalysisItem = Omit<ExpenseBudget, "amount"> & {
+  amount: string | null;
+  budgetAmount: string | null;
+  actualAmount: string | null;
+  pendingAmount: string | null;
+  remainingAmount: string | null;
+  utilizationPercent: string | null;
+  status: "on_track" | "near_limit" | "over_budget" | "rate_required" | "unbudgeted";
+  actualMissingCount: number;
+  pendingMissingCount: number;
+  actualRateTypes: string[];
+  pendingRateTypes: string[];
+  actualRateSources: string[];
+  pendingRateSources: string[];
+  unbudgeted: boolean;
+};
+export type BudgetAnalysis = {
+  periodMonth: string;
+  reportingCurrency: string;
+  items: BudgetAnalysisItem[];
 };
 
 export type LegalEntity = {

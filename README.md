@@ -17,16 +17,17 @@ The preview is a lightweight design mockup included in the repository. Run the a
 - **Rate provenance:** demo rates are clearly marked illustrative. Rates marked verified require a source URL but are only user-attested; the app does not fetch or independently validate rates or sources. Missing rates make converted totals unavailable rather than mixing currencies or assuming parity.
 - **Compensation:** maintain effective-dated earnings, deductions, employer contributions, and evidence-gated statutory components.
 - **Payroll periods:** configure supported frequencies, calculate immutable employee/component snapshots, submit for review, record approvals or rejections, and view finalized history.
-- **Expenses:** searchable claims list with a Redux-powered approval action.
-- **Reports:** export original salary and expense amounts with their currency codes; the dashboard breakdown is converted using dated rates.
+- **Expenses:** filter by date, category, status, currency, legal entity, and department; record named approvals or rejections with comments; finalized claims cannot be edited or deleted.
+- **Budgets & reports:** create monthly category budgets globally or per legal entity, compare approved actuals with pending claims, identify unbudgeted spend and missing FX rates, and export CSV/PDF reports.
+- **Exports:** expense exports preserve the original amount and currency, include the reporting-currency conversion and rate provenance, and clearly identify unavailable rates.
 - **No payments:** the application does not connect to a bank, create payment instructions, or initiate money transfers.
 - **Routing:** React Router routes are loaded with `React.lazy` and `Suspense`.
 - **Accessibility:** semantic landmarks, skip link, labeled search inputs, table captions, visible keyboard focus, status text (not color alone), and reduced-motion support.
-- **Tests:** Jest + React Testing Library tests for reducers and a user-facing employee workflow.
+- **Tests:** Jest + React Testing Library UI coverage plus API integration and decimal-calculation tests for expense decisions and budgets.
 
 ## Tech stack
 
-React 18 · TypeScript 5 · Vite · Tailwind CSS 3 · Redux Toolkit · React Router 6 · Jest · React Testing Library
+React 18 · TypeScript 5 · Vite · Tailwind CSS 3 · Redux Toolkit · React Router 6 · jsPDF · Jest · React Testing Library
 
 ## Getting started
 
@@ -63,6 +64,8 @@ The API is available at `http://localhost:3001`. On startup it applies ordered S
 
 The reporting currency and exchange-rate history are configured in Settings. A rate is effective from its date until a newer rate for that pair applies. Rates are append-only and entered manually; there is no market-data provider. Reporting conversions use decimal arithmetic and round to the target currency's minor unit. Payroll calculations use arbitrary-precision decimal arithmetic and persist decimal strings to PostgreSQL `NUMERIC` columns. Financial amounts are serialized as decimal strings by the API so clients do not lose precision through binary floating-point numbers.
 
+The expense workflow allows one final decision per claim. A reviewer name and a rejection reason are required; reviewer identity is self-reported. Approved expenses count as budget actuals, pending expenses are reported separately, and rejected expenses are excluded. Budgets are monthly, category-based, and may be global or scoped to a legal entity. A budget and entity budget for the same category and month cannot overlap. Each budget line is reported in its configured currency; global totals are not combined across currencies. Unbudgeted expenses use the configured reporting currency. Missing conversion rates are shown as unavailable rather than treated as zero.
+
 The payroll workflow supports monthly, semi-monthly, biweekly, weekly, and custom periods. Statutory rates and formulas are not provided. Statutory components require jurisdiction/source metadata and a recorded reviewer name before calculation, but source authority and reviewer identity are not independently verified. Configure and review country-specific rules with qualified local professionals before using the software for production payroll. The application currently has no authentication or role-based access control; approval names are self-reported.
 
 Migrations run during API startup using a PostgreSQL advisory lock. Deployments should follow the organization’s database backup, change-approval, and rollback procedures; do not point a development instance at production.
@@ -91,7 +94,7 @@ src/
   features/
     payroll/           Payroll slice + reducer tests
     expenses/          Expenses slice + reducer tests
-  pages/               Overview, Employees, Compensation, Payroll, Expenses, Settings, Help
+  pages/               Overview, Employees, Compensation, Payroll, Expenses, Budgets & reports, Settings, Help
   test/                Jest setup
   App.tsx               Lazy routes and application shell
   index.css             Tailwind layers and dashboard styles

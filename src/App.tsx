@@ -12,6 +12,7 @@ const Employees = lazy(() => import("./pages/Employees"));
 const Compensation = lazy(() => import("./pages/Compensation"));
 const Payroll = lazy(() => import("./pages/Payroll"));
 const Expenses = lazy(() => import("./pages/Expenses"));
+const BudgetReports = lazy(() => import("./pages/BudgetReports"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Help = lazy(() => import("./pages/Help"));
 
@@ -24,6 +25,7 @@ function Shell() {
     "/compensation": "Compensation",
     "/payroll": "Payroll periods",
     "/expenses": "Expenses",
+    "/budgets": "Budgets & reports",
     "/settings": "Settings",
     "/help": "Help center"
   };
@@ -53,6 +55,7 @@ function Shell() {
             <Route path="/compensation" element={<Compensation />} />
             <Route path="/payroll" element={<Payroll />} />
             <Route path="/expenses" element={<Expenses />} />
+            <Route path="/budgets" element={<BudgetReports />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/help" element={<Help />} />
             <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,7 +1,7 @@
 import { configureStore } from "@reduxjs/toolkit";
 import { Provider } from "react-redux";
 import { MemoryRouter } from "react-router-dom";
-import { fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
+import { fireEvent, render, screen, waitForElementToBeRemoved, within } from "@testing-library/react";
 import payrollReducer from "../features/payroll/payrollSlice";
 import expensesReducer from "../features/expenses/expensesSlice";
 import Expenses from "./Expenses";
@@ -11,7 +11,7 @@ jest.mock("../api", () => ({
   api: {
     getEmployees: jest.fn(),
     getExpenses: jest.fn(),
-    approveExpense: jest.fn(),
+    decideExpense: jest.fn(),
     createExpense: jest.fn(),
     updateExpense: jest.fn(),
     deleteExpense: jest.fn()
@@ -40,16 +40,52 @@ beforeEach(() => {
   (api.getEmployees as jest.Mock).mockResolvedValue([]);
 });
 
-it("keeps an expense pending when approval fails in the backend", async () => {
-  (api.approveExpense as jest.Mock).mockRejectedValue(new Error("Approval failed"));
+it("keeps an expense pending when a named approval decision fails in the backend", async () => {
+  (api.decideExpense as jest.Mock).mockRejectedValue(new Error("Approval failed"));
   renderExpenses();
 
   await screen.findByText("Figma annual plan");
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  fireEvent.change(screen.getByLabelText("Reviewer name"), { target: { value: "Finance reviewer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm approved" }));
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Approval failed");
-  expect(screen.getByText("Pending")).toBeInTheDocument();
+  expect((await screen.findAllByRole("alert"))[0]).toHaveTextContent("Approval failed");
+  const row = screen.getByRole("row", { name: /Figma annual plan/ });
+  expect(within(row).getByText("Pending")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+});
+
+it("submits a named approval and reflects the backend audit record", async () => {
+  (api.decideExpense as jest.Mock).mockImplementation(async (id, decision, reviewerName, comment) => ({
+    ...pendingExpense,
+    id,
+    status: decision,
+    review: { action: "approved", reviewerName, comment: comment || null, reviewedAt: "2026-12-16" }
+  }));
+  renderExpenses();
+  await screen.findByText("Figma annual plan");
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  fireEvent.change(screen.getByLabelText("Reviewer name"), { target: { value: "Finance reviewer" } });
+  fireEvent.change(screen.getByLabelText("Comment (optional)"), { target: { value: "Receipt checked" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm approved" }));
+
+  const row = screen.getByRole("row", { name: /Figma annual plan/ });
+  expect(await within(row).findByText("Approved")).toBeInTheDocument();
+  expect(api.decideExpense).toHaveBeenCalledWith("EXP-203", "Approved", "Finance reviewer", "Receipt checked");
+  expect(within(row).getByText(/Finance reviewer/)).toBeInTheDocument();
+});
+
+it("filters expenses by status and prevents editing finalized claims", async () => {
+  (api.getExpenses as jest.Mock).mockResolvedValue([
+    pendingExpense,
+    { ...pendingExpense, id: "EXP-204", title: "Approved travel", status: "Approved" as const }
+  ]);
+  renderExpenses();
+  await screen.findByText("Approved travel");
+  fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "Approved" } });
+  expect(screen.getByText("Approved travel")).toBeInTheDocument();
+  expect(screen.queryByText("Figma annual plan")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Edit Approved travel" })).not.toBeInTheDocument();
 });
 
 it("keeps the expense form open when creating an expense fails", async () => {
@@ -59,12 +95,12 @@ it("keeps the expense form open when creating an expense fails", async () => {
   await screen.findByText("Figma annual plan");
   fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "New expense" } });
-  fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Travel" } });
+  fireEvent.change(screen.getByLabelText("Expense category"), { target: { value: "Travel" } });
   fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "35" } });
   fireEvent.change(screen.getByLabelText("Currency code"), { target: { value: "EUR" } });
   fireEvent.click(screen.getByRole("button", { name: "Save expense" }));
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Expense ID already exists");
+  expect((await screen.findAllByRole("alert"))[0]).toHaveTextContent("Expense ID already exists");
   expect(screen.getByRole("heading", { name: "Add expense" })).toBeInTheDocument();
 });
 
@@ -78,7 +114,7 @@ it("creates, edits, and deletes an expense using backend-confirmed results", asy
   await screen.findByText("Figma annual plan");
   fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "New travel" } });
-  fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Travel" } });
+  fireEvent.change(screen.getByLabelText("Expense category"), { target: { value: "Travel" } });
   fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "35" } });
   fireEvent.change(screen.getByLabelText("Currency code"), { target: { value: "EUR" } });
   fireEvent.click(screen.getByRole("button", { name: "Save expense" }));

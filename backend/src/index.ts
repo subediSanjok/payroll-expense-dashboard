@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from "pg";
 import { initializeDatabase, pool } from "./db.js";
 import { createCurrencyRouter } from "./currency-routes.js";
 import { isSupportedCurrencyCode } from "./currency-utils.js";
+import { createBudgetRouter } from "./budget-routes.js";
 import { createOrganizationRouter } from "./organization-routes.js";
 import { createPayrollRouter } from "./payroll-routes.js";
 
@@ -22,6 +23,7 @@ export function createApp(database: ApiDatabase = pool) {
   app.use(cors({ origin: corsOrigins }));
   app.use(express.json());
   app.use("/api", createCurrencyRouter(database));
+  app.use("/api", createBudgetRouter(database));
   app.use("/api", createOrganizationRouter(database));
   app.use("/api", createPayrollRouter(database));
 
@@ -170,9 +172,15 @@ export function createApp(database: ApiDatabase = pool) {
     try {
       const result = await database.query(`
         SELECT e.id, e.title, e.category, e.date::text AS date, e.amount, e.currency_code, e.status,
-               e.employee_id, emp.name AS employee_name
+               e.employee_id, emp.name AS employee_name, emp.legal_entity_id,
+               le.name AS legal_entity_name, emp.department_id, d.name AS department_name,
+               approval.action AS review_action, approval.reviewer_name,
+               approval.comment AS review_comment, approval.created_at AS reviewed_at
         FROM expenses e
         LEFT JOIN employees emp ON emp.id = e.employee_id
+        LEFT JOIN legal_entities le ON le.id = emp.legal_entity_id
+        LEFT JOIN departments d ON d.id = emp.department_id
+        LEFT JOIN expense_approvals approval ON approval.expense_id = e.id
         ORDER BY e.date DESC
       `);
       res.json(result.rows.map(normalizeExpense));
@@ -201,19 +209,33 @@ export function createApp(database: ApiDatabase = pool) {
     }
   });
 
-  app.patch("/api/expenses/:id/status", async (req, res, next) => {
+  app.patch("/api/expenses/:id/status", (_req, res) => {
+    res.status(410).json({ message: "Expense decisions require a named reviewer. Use the expense decision endpoint." });
+  });
+
+  app.post("/api/expenses/:id/decision", async (req, res, next) => {
     try {
-      const status = req.body?.status;
-      if (typeof status !== "string" || !["Approved", "Pending", "Rejected"].includes(status)) {
-        res.status(400).json({ message: "Status must be Approved, Pending, or Rejected" });
+      const decision = req.body?.decision;
+      const reviewerName = requiredText(req.body?.reviewerName);
+      const comment = requiredText(req.body?.comment) ?? null;
+      if ((decision !== "Approved" && decision !== "Rejected") || !reviewerName || (decision === "Rejected" && !comment)) {
+        res.status(400).json({ message: "Choose approve or reject and provide a reviewer name; rejections require a reason" });
         return;
       }
-      const result = await database.query("UPDATE expenses SET status = $1 WHERE id = $2 RETURNING *", [status, req.params.id]);
-      if (result.rowCount === 0) {
-        res.status(404).json({ message: "Expense not found" });
-        return;
-      }
-      const saved = await getExpenseById(database, req.params.id);
+      const saved = await inTransaction(database, async client => {
+        const existing = await client.query("SELECT id, status FROM expenses WHERE id = $1 FOR UPDATE", [req.params.id]);
+        if (!existing.rows[0]) throw Object.assign(new Error("Expense not found"), { status: 404 });
+        if (existing.rows[0].status !== "Pending") {
+          throw Object.assign(new Error("Only pending expenses can be reviewed"), { status: 409 });
+        }
+        await client.query("UPDATE expenses SET status = $1 WHERE id = $2", [decision, req.params.id]);
+        await client.query(
+          `INSERT INTO expense_approvals (id, expense_id, action, reviewer_name, comment)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [`EXP-REV-${randomUUID()}`, req.params.id, decision.toLowerCase(), reviewerName, comment]
+        );
+        return getExpenseById(client, req.params.id);
+      });
       res.json(saved);
     } catch (error) {
       next(error);
@@ -227,15 +249,24 @@ export function createApp(database: ApiDatabase = pool) {
         res.status(400).json({ message: "Invalid expense data" });
         return;
       }
+      const existing = await database.query("SELECT status FROM expenses WHERE id = $1", [req.params.id]);
+      if (!existing.rowCount) {
+        res.status(404).json({ message: "Expense not found" });
+        return;
+      }
+      if (existing.rows[0].status !== "Pending") {
+        res.status(409).json({ message: "Only pending expenses can be edited" });
+        return;
+      }
       const result = await database.query(
         `UPDATE expenses
-         SET title = $1, category = $2, date = $3, amount = $4, currency_code = $5, status = $6, employee_id = $7
-         WHERE id = $8
+         SET title = $1, category = $2, date = $3, amount = $4, currency_code = $5, employee_id = $6
+         WHERE id = $7 AND status = 'Pending'
          RETURNING *`,
-        [expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.status, expense.employeeId, req.params.id]
+        [expense.title, expense.category, expense.date, expense.amount, expense.currencyCode, expense.employeeId, req.params.id]
       );
       if (result.rowCount === 0) {
-        res.status(404).json({ message: "Expense not found" });
+        res.status(409).json({ message: "Expense is no longer editable" });
         return;
       }
       const saved = await getExpenseById(database, req.params.id);
@@ -247,9 +278,12 @@ export function createApp(database: ApiDatabase = pool) {
 
   app.delete("/api/expenses/:id", async (req, res, next) => {
     try {
-      const result = await database.query("DELETE FROM expenses WHERE id = $1", [req.params.id]);
+      const result = await database.query("DELETE FROM expenses WHERE id = $1 AND status = 'Pending'", [req.params.id]);
       if (result.rowCount === 0) {
-        res.status(404).json({ message: "Expense not found" });
+        const existing = await database.query("SELECT id FROM expenses WHERE id = $1", [req.params.id]);
+        res.status(existing.rowCount ? 409 : 404).json({
+          message: existing.rowCount ? "Only pending expenses can be deleted" : "Expense not found"
+        });
         return;
       }
       res.json({ message: "Expense deleted" });
@@ -436,7 +470,7 @@ function readExpense(value: unknown, includeId: boolean) {
   const id = includeId ? requiredText(value.id) : undefined;
   const title = requiredText(value.title);
   const category = requiredText(value.category);
-  const status = includeId ? value.status ?? "Pending" : value.status;
+  const status = "Pending";
   const rawEmployeeId = value.employeeId;
   const employeeId = rawEmployeeId == null || rawEmployeeId === "" ? null : requiredText(rawEmployeeId);
   const currencyCode = requiredText(value.currencyCode)?.toUpperCase() ?? "USD";
@@ -447,7 +481,6 @@ function readExpense(value: unknown, includeId: boolean) {
   if (
     (includeId && !id) || !title || !category || !validDate(value.date) ||
     amount === null ||
-    typeof status !== "string" || !["Approved", "Pending", "Rejected"].includes(status) ||
     !isSupportedCurrencyCode(currencyCode) ||
     (rawEmployeeId != null && rawEmployeeId !== "" && !employeeId)
   ) return null;
@@ -483,17 +516,33 @@ function normalizeExpense(row: Record<string, unknown>) {
     date,
     amount: String(row.amount),
     currencyCode: row.currency_code == null ? "USD" : String(row.currency_code).trim(),
+    legalEntityId: row.legal_entity_id ?? null,
+    legalEntityName: row.legal_entity_name ?? null,
+    departmentId: row.department_id ?? null,
+    departmentName: row.department_name ?? null,
+    review: row.review_action == null ? null : {
+      action: row.review_action,
+      reviewerName: row.reviewer_name,
+      comment: row.review_comment ?? null,
+      reviewedAt: row.reviewed_at
+    },
     employeeId: row.employee_id ?? row.employeeId ?? null,
     employeeName: row.employee_name ?? row.employeeName ?? null
   };
 }
 
-async function getExpenseById(database: ApiDatabase, id: string) {
+async function getExpenseById(database: Pick<Pool, "query">, id: string) {
   const result = await database.query(`
     SELECT e.id, e.title, e.category, e.date::text AS date, e.amount, e.currency_code, e.status,
-           e.employee_id, emp.name AS employee_name
+           e.employee_id, emp.name AS employee_name, emp.legal_entity_id,
+           le.name AS legal_entity_name, emp.department_id, d.name AS department_name,
+           approval.action AS review_action, approval.reviewer_name,
+           approval.comment AS review_comment, approval.created_at AS reviewed_at
     FROM expenses e
     LEFT JOIN employees emp ON emp.id = e.employee_id
+    LEFT JOIN legal_entities le ON le.id = emp.legal_entity_id
+    LEFT JOIN departments d ON d.id = emp.department_id
+    LEFT JOIN expense_approvals approval ON approval.expense_id = e.id
     WHERE e.id = $1
   `, [id]);
   return normalizeExpense(result.rows[0]);

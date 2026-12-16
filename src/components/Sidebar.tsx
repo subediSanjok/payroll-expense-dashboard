@@ -4,6 +4,7 @@ import {
   CircleDollarSign,
   LayoutDashboard,
   Banknote,
+  ChartNoAxesCombined,
   ReceiptText,
   Settings,
   Users
@@ -14,7 +15,8 @@ const primaryLinks = [
   { to: "/employees", label: "Employees", icon: Users },
   { to: "/compensation", label: "Compensation", icon: Banknote },
   { to: "/payroll", label: "Payroll periods", icon: CircleDollarSign },
-  { to: "/expenses", label: "Expenses", icon: ReceiptText }
+  { to: "/expenses", label: "Expenses", icon: ReceiptText },
+  { to: "/budgets", label: "Budgets & reports", icon: ChartNoAxesCombined }
 ];
 
 const utilityLinks = [

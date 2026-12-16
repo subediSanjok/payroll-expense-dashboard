@@ -3,6 +3,7 @@ import { once } from "node:events";
 import test from "node:test";
 import type { AddressInfo } from "node:net";
 import { calculatePayroll, PayrollConfigurationError, type CompensationInput } from "../src/payroll-domain.ts";
+import { summarizeBudget } from "../src/budget-domain.ts";
 import { runMigrations } from "../src/migrations.ts";
 
 process.env.PGPASSWORD = process.env.PGPASSWORD || "test";
@@ -20,6 +21,7 @@ class MemoryDatabase {
   items: Row[] = [];
   itemComponents: Row[] = [];
   approvals: Row[] = [];
+  expenseApprovals: Row[] = [];
 
   async connect() {
     return { query: this.query.bind(this), release: () => undefined };
@@ -294,6 +296,24 @@ class MemoryDatabase {
       this.approvals.push(approval);
       return result([approval]);
     }
+    if (sql.startsWith("SELECT ID, STATUS FROM EXPENSES WHERE ID = $1")) {
+      const expense = this.expenses.find(item => item.id === values[0]);
+      return result(expense ? [{ id: expense.id, status: expense.status }] : []);
+    }
+    if (sql.startsWith("SELECT STATUS FROM EXPENSES WHERE ID = $1")) {
+      const expense = this.expenses.find(item => item.id === values[0]);
+      return result(expense ? [{ status: expense.status }] : []);
+    }
+    if (sql.startsWith("SELECT ID FROM EXPENSES WHERE ID = $1")) {
+      const expense = this.expenses.find(item => item.id === values[0]);
+      return result(expense ? [{ id: expense.id }] : []);
+    }
+    if (sql.startsWith("INSERT INTO EXPENSE_APPROVALS")) {
+      const [id, expense_id, action, reviewer_name, comment] = values;
+      const approval = { id, expense_id, action, reviewer_name, comment, created_at: "2026-12-16T00:00:00.000Z" };
+      this.expenseApprovals.push(approval);
+      return result([approval]);
+    }
     if (sql.includes("FROM EMPLOYEES E") && sql.includes("LEFT JOIN LEGAL_ENTITIES")) {
       return result(this.employees.map(employee => ({
         ...employee,
@@ -416,16 +436,16 @@ class MemoryDatabase {
       return result([expense]);
     }
     if (sql.startsWith("UPDATE EXPENSES SET TITLE = $1")) {
-      const expense = this.expenses.find(item => item.id === values[7]);
+      const expense = this.expenses.find(item => item.id === values[6] && item.status === "Pending");
       if (!expense) return result();
       Object.assign(expense, {
         title: values[0], category: values[1], date: values[2], amount: values[3],
-        currency_code: values[4], status: values[5], employee_id: values[6]
+        currency_code: values[4], employee_id: values[5]
       });
       return result([expense]);
     }
     if (sql.startsWith("DELETE FROM EXPENSES")) {
-      const index = this.expenses.findIndex(item => item.id === values[0]);
+      const index = this.expenses.findIndex(item => item.id === values[0] && item.status === "Pending");
       if (index < 0) return result();
       return result(this.expenses.splice(index, 1));
     }
@@ -434,7 +454,20 @@ class MemoryDatabase {
 
   private joinExpense(expense: Row): Row {
     const employee = this.employees.find(item => item.id === expense.employee_id);
-    return { ...expense, employee_name: employee?.name ?? null };
+    const entity = this.legalEntities.find(item => item.id === employee?.legal_entity_id);
+    const approval = this.expenseApprovals.find(item => item.expense_id === expense.id);
+    return {
+      ...expense,
+      employee_name: employee?.name ?? null,
+      legal_entity_id: employee?.legal_entity_id ?? null,
+      legal_entity_name: entity?.name ?? null,
+      department_id: employee?.department_id ?? null,
+      department_name: employee?.department ?? null,
+      review_action: approval?.action ?? null,
+      reviewer_name: approval?.reviewer_name ?? null,
+      review_comment: approval?.comment ?? null,
+      reviewed_at: approval?.created_at ?? null
+    };
   }
 }
 
@@ -476,6 +509,78 @@ class CurrencyMemoryDatabase {
       return result(candidates.slice(0, 1));
     }
     throw new Error(`Unexpected currency SQL in API test: ${sql}`);
+  }
+}
+
+class BudgetMemoryDatabase extends MemoryDatabase {
+  budgets: Row[] = [];
+  reportingCurrency = "USD";
+
+  override async query(statement: string, values: unknown[] = []) {
+    const sql = statement.replace(/\s+/g, " ").trim().toUpperCase();
+    const result = (rows: Row[] = []) => ({ rows: rows.map(row => ({ ...row })), rowCount: rows.length });
+    if (sql.includes("FROM WORKSPACE_SETTINGS") && sql.includes("REPORTING_CURRENCY")) {
+      return result([{ setting_value: this.reportingCurrency }]);
+    }
+    if (sql.startsWith("SELECT ID, LEGAL_ENTITY_ID FROM EXPENSE_BUDGETS")) {
+      return result(this.budgets
+        .filter(row => row.period_month === values[0] && String(row.category).toLowerCase() === String(values[1]).toLowerCase())
+        .map(row => ({ id: row.id, legal_entity_id: row.legal_entity_id })));
+    }
+    if (sql.startsWith("SELECT ID FROM LEGAL_ENTITIES WHERE ID = $1")) {
+      return result(this.legalEntities.some(row => row.id === values[0]) ? [{ id: values[0] }] : []);
+    }
+    if (sql.includes("FROM EXPENSE_BUDGETS B") && sql.includes("LEFT JOIN LEGAL_ENTITIES")) {
+      const month = values[0];
+      const entityId = values[1];
+      return result(this.budgets
+        .filter(row => row.period_month === month && (entityId == null || row.legal_entity_id == null || row.legal_entity_id === entityId))
+        .map(row => ({
+          ...row,
+          legal_entity_name: this.legalEntities.find(entity => entity.id === row.legal_entity_id)?.name ?? null
+        })));
+    }
+    if (sql.startsWith("INSERT INTO EXPENSE_BUDGETS")) {
+      const [id, period_month, category, legal_entity_id, amount, currency_code, created_by] = values;
+      const budget = {
+        id, period_month, category, legal_entity_id, amount, currency_code, created_by,
+        created_at: "2026-12-16T00:00:00.000Z",
+        legal_entity_name: this.legalEntities.find(entity => entity.id === legal_entity_id)?.name ?? null
+      };
+      this.budgets.push(budget);
+      return result([budget]);
+    }
+    if (sql.startsWith("UPDATE EXPENSE_BUDGETS")) {
+      const [period_month, category, legal_entity_id, amount, currency_code, id] = values;
+      const budget = this.budgets.find(row => row.id === id);
+      if (!budget) return result();
+      Object.assign(budget, { period_month, category, legal_entity_id, amount, currency_code });
+      return result([budget]);
+    }
+    if (sql.startsWith("DELETE FROM EXPENSE_BUDGETS")) {
+      const index = this.budgets.findIndex(row => row.id === values[0]);
+      return result(index < 0 ? [] : [this.budgets.splice(index, 1)[0]]);
+    }
+    if (sql.startsWith("SELECT E.ID, E.CATEGORY, E.DATE::TEXT AS DATE")) {
+      const [month, legalEntityId] = values;
+      const monthDate = new Date(`${String(month)}T00:00:00.000Z`);
+      monthDate.setUTCMonth(monthDate.getUTCMonth() + 1);
+      const nextMonth = monthDate.toISOString().slice(0, 10);
+      return result(this.expenses
+        .filter(expense => String(expense.date) >= String(month) && String(expense.date) < nextMonth)
+        .map(expense => {
+          const employee = this.employees.find(row => row.id === expense.employee_id);
+          const entity = this.legalEntities.find(row => row.id === employee?.legal_entity_id);
+          return {
+            id: expense.id, category: expense.category, date: expense.date, amount: expense.amount,
+            currency_code: expense.currency_code, status: expense.status,
+            legal_entity_id: employee?.legal_entity_id ?? null, legal_entity_name: entity?.name ?? null
+          };
+        })
+        .filter(expense => legalEntityId == null || expense.legal_entity_id === legalEntityId));
+    }
+    if (sql.includes("FROM EXCHANGE_RATES") && sql.includes("WHERE FROM_CURRENCY = $1")) return result();
+    return super.query(statement, values);
   }
 }
 
@@ -546,6 +651,82 @@ test("health and employee endpoints validate and persist the full employee workf
   });
 });
 
+test("budget summaries use decimal arithmetic and distinguish missing rates", () => {
+  assert.deepEqual(summarizeBudget("0", ["0.00"], ["12.00"], "USD"), {
+    budgetAmount: "0.00", actualAmount: "0.00", pendingAmount: "12.00",
+    remainingAmount: "0.00", utilizationPercent: "0.00", status: "on_track"
+  });
+  assert.equal(summarizeBudget("100", ["79.995"], ["30"], "USD").actualAmount, "80.00");
+  assert.equal(summarizeBudget("100", ["80"], ["50"], "USD").status, "near_limit");
+  assert.equal(summarizeBudget("100", ["100.01"], ["50"], "USD").status, "over_budget");
+  assert.equal(summarizeBudget("100", ["80"], ["25"], "USD").actualAmount, "80.00");
+  assert.equal(summarizeBudget("100", null, ["4.25"], "USD").status, "rate_required");
+  assert.equal(summarizeBudget("100", null, ["4.25"], "USD").actualAmount, null);
+});
+
+test("budget endpoints persist plans and report approved, pending, unbudgeted, and unavailable-rate expenses", async () => {
+  const database = new BudgetMemoryDatabase();
+  database.legalEntities.push({
+    id: "LE-BUDGET", name: "Northstar US", country_code: "US", currency_code: "USD", timezone: "UTC"
+  });
+  database.expenses.push(
+    { id: "EXP-APPROVED", title: "Flight", category: "Travel", date: "2026-01-15", amount: "80.00", currency_code: "USD", status: "Approved", employee_id: null },
+    { id: "EXP-PENDING", title: "Taxi", category: "Travel", date: "2026-01-16", amount: "25.00", currency_code: "USD", status: "Pending", employee_id: null },
+    { id: "EXP-REJECTED", title: "Rejected", category: "Travel", date: "2026-01-17", amount: "100.00", currency_code: "USD", status: "Rejected", employee_id: null },
+    { id: "EXP-UNBUDGETED", title: "Hotel", category: "Lodging", date: "2026-01-18", amount: "40.00", currency_code: "EUR", status: "Approved", employee_id: null }
+  );
+  await withApi(async baseUrl => {
+    assert.equal((await request(baseUrl, "/api/budgets?month=invalid")).status, 400);
+    const invalid = await request(baseUrl, "/api/budgets", "POST", {
+      periodMonth: "2026-01", category: "Travel", amount: "20", currencyCode: "ZZZ"
+    });
+    assert.equal(invalid.status, 400);
+
+    const created = await request(baseUrl, "/api/budgets", "POST", {
+      periodMonth: "2026-01", category: "Travel", amount: "100.00",
+      currencyCode: "USD", createdBy: "Finance"
+    });
+    assert.equal(created.status, 201);
+    const budget = await created.json() as Row;
+    assert.equal(budget.amount, "100.0000");
+    assert.equal((await request(baseUrl, "/api/budgets", "POST", {
+      periodMonth: "2026-01", category: "travel", amount: "50", currencyCode: "USD"
+    })).status, 409);
+    assert.equal((await request(baseUrl, "/api/budgets", "POST", {
+      periodMonth: "2026-01", category: "Travel", amount: "50", currencyCode: "USD",
+      legalEntityId: "LE-BUDGET"
+    })).status, 409);
+
+    const savedBudgets = await (await request(baseUrl, "/api/budgets?month=2026-01")).json() as Row[];
+    assert.equal(savedBudgets.length, 1);
+    assert.equal(savedBudgets[0].id, budget.id);
+
+    const analysis = await (await request(baseUrl, "/api/budgets/analysis?month=2026-01")).json() as Row;
+    const items = analysis.items as Row[];
+    const travel = items.find(item => item.category === "Travel")!;
+    const lodging = items.find(item => item.category === "Lodging")!;
+    assert.equal(travel.actualAmount, "80.00");
+    assert.equal(travel.pendingAmount, "25.00");
+    assert.equal(travel.status, "near_limit");
+    assert.deepEqual(travel.actualRateTypes, ["identity"]);
+    assert.equal(lodging.unbudgeted, true);
+    assert.equal(lodging.actualAmount, null);
+    assert.equal(lodging.actualMissingCount, 1);
+
+    const updated = await request(baseUrl, `/api/budgets/${budget.id}`, "PUT", {
+      periodMonth: "2026-01", category: "Travel", amount: "75", currencyCode: "USD"
+    });
+    assert.equal(updated.status, 200);
+    const updatedAnalysis = await (await request(baseUrl, "/api/budgets/analysis?month=2026-01")).json() as Row;
+    const updatedTravel = (updatedAnalysis.items as Row[]).find(item => item.category === "Travel")!;
+    assert.equal(updatedTravel.status, "over_budget");
+    assert.equal(updatedTravel.remainingAmount, "-5.00");
+
+    assert.equal((await request(baseUrl, `/api/budgets/${budget.id}`, "DELETE")).status, 200);
+    assert.equal((await request(baseUrl, `/api/budgets/${budget.id}`, "DELETE")).status, 404);
+  }, database);
+});
+
 test("configures legal entities and departments and assigns employees without inventing payroll history", async () => {
   await withApi(async baseUrl => {
     assert.equal((await request(baseUrl, "/api/legal-entities", "POST", {
@@ -603,13 +784,14 @@ test("expense endpoints validate, update, and return joined employee data", asyn
 
     const created = await request(baseUrl, "/api/expenses", "POST", {
       id: "EXP-001", title: "Flight", category: "Travel", date: "2026-02-28",
-      amount: "40.125", currencyCode: "EUR", employeeId: null
+      amount: "40.125", currencyCode: "EUR", employeeId: null, status: "Approved"
     });
     assert.equal(created.status, 201);
     const savedExpense = await created.json() as Row;
     assert.equal(savedExpense.date, "2026-02-28");
     assert.equal(savedExpense.amount, "40.125");
     assert.equal(savedExpense.currencyCode, "EUR");
+    assert.equal(savedExpense.status, "Pending");
     assert.equal((await request(baseUrl, "/api/expenses", "POST", {
       id: "EXP-001", title: "Flight", category: "Travel", date: "2026-02-28", amount: 40
     })).status, 409);
@@ -620,23 +802,62 @@ test("expense endpoints validate, update, and return joined employee data", asyn
     })).status, 404);
     const updated = await request(baseUrl, "/api/expenses/EXP-001", "PUT", {
       title: "Client travel", category: "Travel", date: "2026-03-01",
-      amount: "65.25", currencyCode: "CAD", status: "Pending", employeeId: null
+      amount: "65.25", currencyCode: "CAD", status: "Rejected", employeeId: null
     });
     assert.equal(updated.status, 200);
     const updatedExpense = await updated.json() as Row;
     assert.equal(updatedExpense.amount, "65.25");
     assert.equal(updatedExpense.currencyCode, "CAD");
 
-    const approved = await request(baseUrl, "/api/expenses/EXP-001/status", "PATCH", { status: "Approved" });
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-001/status", "PATCH", { status: "Approved" })).status, 410);
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
+      decision: "Rejected", reviewerName: "", comment: "Not valid"
+    })).status, 400);
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
+      decision: "Rejected", reviewerName: "Finance reviewer"
+    })).status, 400);
+
+    const approved = await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
+      decision: "Approved", reviewerName: "Finance reviewer", comment: "Receipt checked"
+    });
     assert.equal(approved.status, 200);
-    assert.equal((await approved.json()).status, "Approved");
-    assert.equal((await request(baseUrl, "/api/expenses/EXP-001/status", "PATCH", { status: "Unknown" })).status, 400);
+    const approvedExpense = await approved.json() as Row;
+    assert.equal(approvedExpense.status, "Approved");
+    assert.equal((approvedExpense.review as Row).reviewerName, "Finance reviewer");
+    assert.equal((approvedExpense.review as Row).comment, "Receipt checked");
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-001/decision", "POST", {
+      decision: "Rejected", reviewerName: "Second reviewer", comment: "Already approved"
+    })).status, 409);
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-001", "PUT", {
+      title: "Altered", category: "Travel", date: "2026-03-01",
+      amount: "65.25", currencyCode: "CAD", employeeId: null
+    })).status, 409);
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-001", "DELETE")).status, 409);
+
+    const deletable = await request(baseUrl, "/api/expenses", "POST", {
+      id: "EXP-002", title: "Pending stationery", category: "Office", date: "2026-03-02",
+      amount: "12.5", currencyCode: "USD"
+    });
+    assert.equal(deletable.status, 201);
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-002", "DELETE")).status, 200);
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-002", "DELETE")).status, 404);
+
+    assert.equal((await request(baseUrl, "/api/expenses", "POST", {
+      id: "EXP-003", title: "Unclear receipt", category: "Office", date: "2026-03-03",
+      amount: "18", currencyCode: "USD"
+    })).status, 201);
+    const rejected = await request(baseUrl, "/api/expenses/EXP-003/decision", "POST", {
+      decision: "Rejected", reviewerName: "Finance reviewer", comment: "Receipt is missing"
+    });
+    assert.equal(rejected.status, 200);
+    const rejectedExpense = await rejected.json() as Row;
+    assert.equal(rejectedExpense.status, "Rejected");
+    assert.equal((rejectedExpense.review as Row).comment, "Receipt is missing");
+    assert.equal((await request(baseUrl, "/api/expenses/EXP-003", "DELETE")).status, 409);
 
     const expenses = await (await request(baseUrl, "/api/expenses")).json() as Row[];
-    assert.equal(expenses.length, 1);
-    assert.equal(expenses[0].title, "Client travel");
-    assert.equal((await request(baseUrl, "/api/expenses/EXP-001", "DELETE")).status, 200);
-    assert.equal((await request(baseUrl, "/api/expenses/EXP-001", "DELETE")).status, 404);
+    assert.equal(expenses.length, 2);
+    assert.equal(expenses.find(expense => expense.id === "EXP-001")?.title, "Client travel");
   });
 });
 
@@ -870,13 +1091,18 @@ test("runs ordered SQL migrations once and records legacy-safe payroll schema", 
   await runMigrations(database as unknown as Parameters<typeof runMigrations>[0]);
   await runMigrations(database as unknown as Parameters<typeof runMigrations>[0]);
 
-  assert.deepEqual([...applied].sort(), ["000_core", "001_employee_payroll", "002_currency_and_exchange_rates"]);
+  assert.deepEqual([...applied].sort(), [
+    "000_core", "001_employee_payroll", "002_currency_and_exchange_rates", "003_expense_workflows_budgets"
+  ]);
   assert.equal(releases, 2);
-  assert.equal(statements.filter(statement => statement === "COMMIT").length, 3);
+  assert.equal(statements.filter(statement => statement === "COMMIT").length, 4);
   const payrollMigration = statements.find(statement => statement.includes("INSERT INTO employee_compensation_components")) ?? "";
   assert.match(payrollMigration, /WHERE NOT EXISTS/i);
   assert.match(payrollMigration, /CURRENT_DATE/i);
   assert.doesNotMatch(payrollMigration, /INSERT INTO payroll_periods/i);
+  const expenseWorkflowMigration = statements.find(statement => statement.includes("CREATE TABLE IF NOT EXISTS expense_approvals")) ?? "";
+  assert.match(expenseWorkflowMigration, /CREATE TABLE IF NOT EXISTS expense_budgets/i);
+  assert.match(expenseWorkflowMigration, /ON DELETE CASCADE/i);
 });
 
 test("creates payroll periods, snapshots compensation, requires statutory review, and records approvals", async () => {

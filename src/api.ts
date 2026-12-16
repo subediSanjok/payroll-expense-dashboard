@@ -1,6 +1,9 @@
 import type {
   CompensationComponent,
+  BudgetAnalysis,
   Department,
+  ExpenseBudget,
+  ExpenseDecision,
   Employee,
   Expense,
   ExchangeRate,
@@ -96,9 +99,19 @@ export const api = {
     request<Expense>(`/api/expenses/${id}`, { method: "PUT", body: JSON.stringify(expense) }),
   deleteExpense: (id: string) =>
     request<{ message: string }>(`/api/expenses/${id}`, { method: "DELETE" }),
-  approveExpense: (id: string) =>
-    request<Expense>(`/api/expenses/${id}/status`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: "Approved" })
-    })
+  decideExpense: (id: string, decision: ExpenseDecision, reviewerName: string, comment: string) =>
+    request<Expense>(`/api/expenses/${id}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ decision, reviewerName, comment })
+    }),
+  getBudgets: (periodMonth: string, legalEntityId?: string) =>
+    request<ExpenseBudget[]>(`/api/budgets?month=${encodeURIComponent(periodMonth)}${legalEntityId ? `&legalEntityId=${encodeURIComponent(legalEntityId)}` : ""}`),
+  createBudget: (budget: Pick<ExpenseBudget, "periodMonth" | "category" | "legalEntityId" | "amount" | "currencyCode" | "createdBy">) =>
+    request<ExpenseBudget>("/api/budgets", { method: "POST", body: JSON.stringify(budget) }),
+  updateBudget: (id: string, budget: Pick<ExpenseBudget, "periodMonth" | "category" | "legalEntityId" | "amount" | "currencyCode">) =>
+    request<ExpenseBudget>(`/api/budgets/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(budget) }),
+  deleteBudget: (id: string) =>
+    request<{ message: string }>(`/api/budgets/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getBudgetAnalysis: (periodMonth: string, legalEntityId?: string) =>
+    request<BudgetAnalysis>(`/api/budgets/analysis?month=${encodeURIComponent(periodMonth)}${legalEntityId ? `&legalEntityId=${encodeURIComponent(legalEntityId)}` : ""}`)
 };

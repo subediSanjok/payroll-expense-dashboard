@@ -1,4 +1,4 @@
-import { createAsyncThunk, createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { createAsyncThunk, createSlice } from "@reduxjs/toolkit";
 import type { Expense } from "../../types";
 import { api } from "../../api";
 
@@ -15,26 +15,25 @@ export const deleteExpense = createAsyncThunk("expenses/deleteExpense", async (i
   await api.deleteExpense(id);
   return id;
 });
-export const approveExpense = createAsyncThunk("expenses/approveExpense", (id: string) => api.approveExpense(id));
+export const decideExpense = createAsyncThunk(
+  "expenses/decideExpense",
+  ({ id, decision, reviewerName, comment }: { id: string; decision: "Approved" | "Rejected"; reviewerName: string; comment: string }) =>
+    api.decideExpense(id, decision, reviewerName, comment)
+);
 
 const expensesSlice = createSlice({
-  name: "expenses", initialState, reducers: {
-    setExpenseStatus(state, action: PayloadAction<{ id: string; status: Expense["status"] }>) {
-      const expense = state.items.find(item => item.id === action.payload.id);
-      if (expense) expense.status = action.payload.status;
-    }
-  },
+  name: "expenses", initialState, reducers: {},
   extraReducers: builder => {
     builder
       .addCase(fetchExpenses.pending, state => { state.loading = true; state.error = null; })
       .addCase(fetchExpenses.fulfilled, (state, action) => { state.loading = false; state.items = action.payload; })
       .addCase(fetchExpenses.rejected, (state, action) => { state.loading = false; state.error = action.error.message ?? "Could not load expenses"; })
-      .addCase(approveExpense.pending, state => { state.error = null; })
-      .addCase(approveExpense.fulfilled, (state, action) => {
-        const expense = state.items.find(item => item.id === action.payload.id);
-        if (expense) expense.status = action.payload.status;
+      .addCase(decideExpense.pending, state => { state.error = null; })
+      .addCase(decideExpense.fulfilled, (state, action) => {
+        const index = state.items.findIndex(item => item.id === action.payload.id);
+        if (index >= 0) state.items[index] = action.payload;
       })
-      .addCase(approveExpense.rejected, (state, action) => { state.error = action.error.message ?? "Could not approve expense"; });
+      .addCase(decideExpense.rejected, (state, action) => { state.error = action.error.message ?? "Could not record expense decision"; });
     builder
       .addCase(createExpense.fulfilled, (state, action) => { state.items.unshift(action.payload); })
       .addCase(createExpense.rejected, (state, action) => { state.error = action.error.message ?? "Could not create expense"; })
@@ -49,5 +48,4 @@ const expensesSlice = createSlice({
       .addCase(deleteExpense.rejected, (state, action) => { state.error = action.error.message ?? "Could not delete expense"; });
   }
 });
-export const { setExpenseStatus } = expensesSlice.actions;
 export default expensesSlice.reducer;

@@ -4,7 +4,7 @@ import { Router, type Request, type RequestHandler, type Response } from "expres
 import type { Pool } from "pg";
 import { isSupportedCurrencyCode } from "./currency-utils.js";
 
-type CurrencyDatabase = Pick<Pool, "query">;
+export type CurrencyDatabase = Pick<Pool, "query">;
 
 type ExchangeRate = {
   id: string;
@@ -108,7 +108,7 @@ async function latestRate(database: CurrencyDatabase, from: string, to: string, 
   };
 }
 
-async function lookupRate(database: CurrencyDatabase, from: string, to: string, date: string) {
+export async function lookupRate(database: CurrencyDatabase, from: string, to: string, date: string) {
   if (from === to) {
     return {
       rate: new Decimal(1),
@@ -150,6 +150,27 @@ async function lookupRate(database: CurrencyDatabase, from: string, to: string, 
     }
   }
   return null;
+}
+
+export async function convertAmount(
+  database: CurrencyDatabase,
+  amount: Decimal.Instance,
+  from: string,
+  to: string,
+  date: string
+) {
+  const quote = await lookupRate(database, from, to, date);
+  if (!quote) return null;
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency: to })
+    .resolvedOptions().maximumFractionDigits ?? 2;
+  return {
+    amount: amount.mul(quote.rate).toDecimalPlaces(digits, Decimal.ROUND_HALF_UP).toFixed(digits),
+    currencyCode: to,
+    rate: quote.rate.toSignificantDigits(16).toString(),
+    rateType: quote.type,
+    effectiveFrom: quote.effectiveFrom,
+    sources: quote.sources
+  };
 }
 
 export function createCurrencyRouter(database: CurrencyDatabase) {
@@ -234,23 +255,11 @@ export function createCurrencyRouter(database: CurrencyDatabase) {
       if (!id || !amount || amount.isNegative() || !from || !validDate(date)) {
         throw new HttpError(400, "Each conversion requires an id, non-negative decimal amount, currency, and effective date");
       }
-      const quote = await lookupRate(database, from, reportingCurrency, date);
-      if (!quote) {
+      const conversion = await convertAmount(database, amount, from, reportingCurrency, date);
+      if (!conversion) {
         return { id, amount: null, currencyCode: reportingCurrency, rate: null, rateType: null, effectiveFrom: null, sources: [] };
       }
-      const digits = new Intl.NumberFormat("en", {
-        style: "currency",
-        currency: reportingCurrency
-      }).resolvedOptions().maximumFractionDigits ?? 2;
-      return {
-        id,
-        amount: amount.mul(quote.rate).toDecimalPlaces(digits, Decimal.ROUND_HALF_UP).toFixed(digits),
-        currencyCode: reportingCurrency,
-        rate: quote.rate.toSignificantDigits(16).toString(),
-        rateType: quote.type,
-        effectiveFrom: quote.effectiveFrom,
-        sources: quote.sources
-      };
+      return { id, ...conversion };
     }));
     response.json({ currencyCode: reportingCurrency, items });
   }));

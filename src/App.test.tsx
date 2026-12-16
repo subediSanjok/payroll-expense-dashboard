@@ -19,7 +19,8 @@ jest.mock("./api", () => ({
     convertForReporting: jest.fn(),
     getCompensationComponents: jest.fn(),
     getPayrollPeriods: jest.fn(),
-    getPayrollHistory: jest.fn()
+    getPayrollHistory: jest.fn(),
+    getBudgetAnalysis: jest.fn()
   }
 }));
 
@@ -72,6 +73,7 @@ beforeEach(() => {
   (api.getCompensationComponents as jest.Mock).mockResolvedValue([]);
   (api.getPayrollPeriods as jest.Mock).mockResolvedValue([]);
   (api.getPayrollHistory as jest.Mock).mockResolvedValue([]);
+  (api.getBudgetAnalysis as jest.Mock).mockResolvedValue({ periodMonth: "2026-12", reportingCurrency: "USD", items: [] });
 });
 
 it("navigates through every workspace link and shows the matching page", async () => {
@@ -91,6 +93,9 @@ it("navigates through every workspace link and shows the matching page", async (
 
   fireEvent.click(within(navigation).getByRole("link", { name: "Expenses" }));
   expect(await screen.findByRole("heading", { name: "Expenses", level: 2 }, { timeout: 3000 })).toBeInTheDocument();
+
+  fireEvent.click(within(navigation).getByRole("link", { name: "Budgets & reports" }));
+  expect(await screen.findByRole("heading", { name: "Budgets & reports", level: 2 }, { timeout: 3000 })).toBeInTheDocument();
 
   fireEvent.click(within(navigation).getByRole("link", { name: "Settings" }));
   expect(await screen.findByRole("heading", { name: "Settings", level: 2 }, { timeout: 3000 })).toBeInTheDocument();
