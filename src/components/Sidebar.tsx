@@ -1,5 +1,8 @@
-import { NavLink } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
 import {
+  BookOpen,
+  ChevronDown,
   CircleHelp,
   CircleDollarSign,
   LayoutDashboard,
@@ -11,6 +14,21 @@ import {
   LogOut
 } from "lucide-react";
 import { useAuth } from "../app/AuthContext";
+
+const accountingLinks = [
+  { to: "/accounting/overview", label: "Accounting Overview" },
+  { to: "/accounting/tally", label: "Tally Connection" },
+  { to: "/accounting/chart-of-accounts", label: "Chart of Accounts" },
+  { to: "/accounting/general-ledger", label: "General Ledger" },
+  { to: "/accounting/ledger-mapping", label: "Ledger Mapping" },
+  { to: "/accounting/cost-centres", label: "Cost Centres" },
+  { to: "/accounting/payroll-vouchers", label: "Payroll Vouchers" },
+  { to: "/accounting/expense-vouchers", label: "Expense Vouchers" },
+  { to: "/accounting/synchronization-queue", label: "Synchronization Queue" },
+  { to: "/accounting/reconciliation", label: "Reconciliation" },
+  { to: "/accounting/sync-history", label: "Sync History" },
+  { to: "/accounting/settings", label: "Accounting Settings" }
+];
 
 const primaryLinks = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
@@ -28,13 +46,20 @@ const utilityLinks = [
 
 export default function Sidebar() {
   const { session, switchWorkspace, signOut } = useAuth();
+  const { pathname } = useLocation();
   const role = session?.role ?? "employee";
+  const [accountingOpen, setAccountingOpen] = useState(pathname.startsWith("/accounting"));
   const links = role === "employee"
     ? primaryLinks.filter(link => ["/employees", "/expenses"].includes(link.to))
     : role === "approver"
       ? primaryLinks.filter(link => ["/", "/expenses", "/payroll", "/budgets"].includes(link.to))
       : primaryLinks;
   const canOpenSettings = ["owner", "admin", "finance", "auditor"].includes(role);
+  const canViewAccounting = ["owner", "admin", "finance", "approver", "auditor"].includes(role);
+
+  useEffect(() => {
+    if (pathname.startsWith("/accounting")) setAccountingOpen(true);
+  }, [pathname]);
 
   return (
     <aside className="sidebar">
@@ -81,6 +106,34 @@ export default function Sidebar() {
               </NavLink>
             ))}
           </div>
+          {canViewAccounting && (
+            <div className="accounting-nav-group">
+              <button
+                type="button"
+                className={`nav-link accounting-nav-toggle${pathname.startsWith("/accounting") ? " active" : ""}`}
+                aria-expanded={accountingOpen}
+                aria-controls="accounting-subnav"
+                onClick={() => setAccountingOpen(open => !open)}
+              >
+                <BookOpen size={18} strokeWidth={1.8} aria-hidden="true" />
+                <span>Accounting</span>
+                <ChevronDown className={accountingOpen ? "accounting-chevron open" : "accounting-chevron"} size={14} aria-hidden="true" />
+              </button>
+              {accountingOpen && (
+                <div className="accounting-subnav" id="accounting-subnav">
+                  {accountingLinks.map(link => (
+                    <NavLink
+                      key={link.to}
+                      to={link.to}
+                      className={({ isActive }) => `accounting-subnav-link${isActive ? " active" : ""}`}
+                    >
+                      {link.label}
+                    </NavLink>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="nav-section utility-nav">
           <p className="nav-caption">PREFERENCES</p>

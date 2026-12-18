@@ -25,7 +25,9 @@ function blankForm(currencyCode: string): ComponentForm {
     isStatutory: false,
     jurisdictionCode: "",
     sourceUrl: "",
-    sourceVerifiedOn: null
+    sourceVerifiedOn: null,
+    taxTreatment: "taxable",
+    payrollCategory: "allowance"
   };
 }
 
@@ -117,7 +119,9 @@ export default function Compensation() {
       isStatutory: component.isStatutory,
       jurisdictionCode: component.jurisdictionCode,
       sourceUrl: component.sourceUrl,
-      sourceVerifiedOn: component.sourceVerifiedOn
+      sourceVerifiedOn: component.sourceVerifiedOn,
+      taxTreatment: component.taxTreatment ?? "taxable",
+      payrollCategory: component.payrollCategory ?? "allowance"
     });
   }
 
@@ -193,6 +197,27 @@ export default function Compensation() {
               <label>Frequency<select value={form.frequency} onChange={event => setForm({ ...form, frequency: event.target.value as ComponentForm["frequency"] })}><option value="monthly">Monthly</option><option value="one_time">One-time</option></select></label>
               <label>Effective from<input required type="date" value={form.effectiveFrom} onChange={event => setForm({ ...form, effectiveFrom: event.target.value })} /></label>
               <label>Effective to<input type="date" value={form.effectiveTo ?? ""} onChange={event => setForm({ ...form, effectiveTo: event.target.value || null })} /></label>
+              {form.componentType === "earning" && <label>Tax treatment
+                <select value={form.taxTreatment ?? "taxable"} onChange={event => setForm({ ...form, taxTreatment: event.target.value as ComponentForm["taxTreatment"] })}>
+                  <option value="taxable">Taxable</option>
+                  <option value="non_taxable">Non-taxable</option>
+                  <option value="exempt">Exempt</option>
+                  <option value="statutory_employee">Statutory employee</option>
+                  <option value="statutory_employer">Statutory employer</option>
+                </select>
+              </label>}
+              <label>Payroll category
+                <select value={form.payrollCategory ?? "allowance"} onChange={event => setForm({ ...form, payrollCategory: event.target.value as ComponentForm["payrollCategory"] })}>
+                  <option value="allowance">Allowance</option>
+                  <option value="overtime">Overtime</option>
+                  <option value="bonus">Bonus</option>
+                  <option value="deduction">Deduction</option>
+                  <option value="employer_contribution">Employer contribution</option>
+                  <option value="adjustment">Adjustment</option>
+                  <option value="final_settlement">Final settlement</option>
+                  <option value="base_salary">Base salary</option>
+                </select>
+              </label>
               <label className="checkbox-field"><input type="checkbox" checked={form.isStatutory} onChange={event => setForm({ ...form, isStatutory: event.target.checked })} />Statutory component</label>
               {form.isStatutory && <>
                 <label>Jurisdiction code<input required maxLength={2} placeholder="e.g. US" value={form.jurisdictionCode ?? ""} onChange={event => setForm({ ...form, jurisdictionCode: event.target.value.toUpperCase() })} /></label>

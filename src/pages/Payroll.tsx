@@ -40,6 +40,7 @@ export default function Payroll() {
   const [form, setForm] = useState<PeriodForm>(emptyPeriod);
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<PayrollPeriod | null>(null);
+  const [batchId, setBatchId] = useState("");
   const [actorName, setActorName] = useState("");
   const [comment, setComment] = useState("");
   const [loading, setLoading] = useState(false);
@@ -168,6 +169,63 @@ export default function Payroll() {
     }
   }
 
+  async function prepareBatch() {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const saved = await api.preparePayrollBatch(selectedId);
+      setBatchId(String(saved.id));
+      setNotice("Payroll batch prepared. It must be locked before submission.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not prepare payroll batch");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function controlBatch(action: "lock" | "submit" | "approve" | "reject") {
+    if (!batchId) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      if (action === "lock") await api.lockPayrollBatch(batchId);
+      if (action === "submit") await api.submitPayrollBatch(batchId);
+      if (action === "approve") await api.approvePayrollBatch(batchId, comment || undefined);
+      if (action === "reject") await api.rejectPayrollBatch(batchId, comment);
+      setNotice(`Payroll batch ${action === "submit" ? "submitted" : action === "reject" ? "rejected" : `${action}ed`}.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : `Could not ${action} payroll batch`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadSandboxFile() {
+    if (!batchId) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const result = await api.generateSandboxPaymentFile(batchId);
+      const fileName = String(result.file.file_name ?? `sandbox-salary-${batchId}.csv`);
+      const blob = new Blob([result.content], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice("Sandbox payment file generated. It is not a bank-authorized payment instruction.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not generate sandbox payment file");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="page-content">
       <PageHeader
@@ -232,6 +290,21 @@ export default function Payroll() {
                 <button type="button" className="secondary-button" disabled={busy} onClick={calculate}><RotateCw size={15} />{detail.items?.length ? "Recalculate draft" : "Calculate payroll"}</button>
                 <p>Recalculation replaces draft snapshots only; submitted periods are immutable.</p>
               </div>}
+              {detail.status === "approved" && (
+                <div className="payroll-toolbar">
+                  <button type="button" className="secondary-button" disabled={busy || Boolean(batchId)} onClick={prepareBatch}>
+                    Prepare locked batch
+                  </button>
+                  {batchId && <>
+                    <button type="button" className="secondary-button" disabled={busy} onClick={() => controlBatch("lock")}>Lock batch</button>
+                    <button type="button" className="secondary-button" disabled={busy} onClick={() => controlBatch("submit")}>Submit batch</button>
+                    <button type="button" className="primary-button" disabled={busy} onClick={() => controlBatch("approve")}>Approve batch</button>
+                    <button type="button" className="danger-button" disabled={busy || !comment.trim()} onClick={() => controlBatch("reject")}>Reject batch</button>
+                    <button type="button" className="secondary-button" disabled={busy} onClick={downloadSandboxFile}>Generate sandbox file</button>
+                  </>}
+                  <p>Batch approval is independent and live payments are never initiated here.</p>
+                </div>
+              )}
               {detail.items && detail.items.length > 0 ? (
                 <div className="table-wrap">
                   <table>

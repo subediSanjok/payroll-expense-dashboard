@@ -3,12 +3,75 @@ import { once } from "node:events";
 import test from "node:test";
 import type { AddressInfo } from "node:net";
 import type { RequestHandler } from "express";
-import { calculatePayroll, PayrollConfigurationError, type CompensationInput } from "../src/payroll-domain.ts";
+import {
+  calculatePayroll,
+  calculatePayrollAdjustment,
+  calculateFinalSettlement,
+  PayrollConfigurationError,
+  type CompensationInput
+} from "../src/payroll-domain.ts";
+import { readJournalDraft, validateJournalDraft } from "../src/accounting-engine-domain.ts";
 import { summarizeBudget } from "../src/budget-domain.ts";
 import { runMigrations } from "../src/migrations.ts";
 
 process.env.PGPASSWORD = process.env.PGPASSWORD || "test";
 const { createApp } = await import("../src/index.ts");
+
+test("calculates payroll adjustments and final settlements with decimal arithmetic", () => {
+  const adjustment = calculatePayrollAdjustment([
+    { adjustmentType: "earning", amount: "1250.125" },
+    { adjustmentType: "deduction", amount: "250.125" }
+  ], "NPR");
+  assert.deepEqual(adjustment, { earnings: "1250.13", deductions: "250.13", net: "1000.00" });
+
+  const settlement = calculateFinalSettlement({
+    unusedLeaveAmount: "1000",
+    noticePayAmount: "500",
+    gratuityAmount: "2000",
+    providentFundAmount: "750",
+    deductionsAmount: "250"
+  }, "NPR");
+  assert.deepEqual(settlement, { gross: "4250.00", deductions: "250.00", net: "4000.00" });
+});
+
+test("validates journal drafts with decimal-safe amounts and rejects unbalanced or imprecise input", () => {
+  const draft = readJournalDraft({
+    legalEntityId: "ENT-1",
+    accountingPeriodId: "PER-1",
+    accountingDate: "2026-04-15",
+    narration: "Opening entry",
+    lines: [
+      { accountId: "ACC-1", description: "Cash", debitAmount: "1000.125", creditAmount: "0" },
+      { accountId: "ACC-2", description: "Capital", debitAmount: "0", creditAmount: "1000.1250" }
+    ]
+  });
+  assert.ok(draft);
+  assert.deepEqual(validateJournalDraft(draft), {
+    lineCount: 2, debitTotal: "1000.1250", creditTotal: "1000.1250", balanced: true
+  });
+
+  assert.equal(readJournalDraft({
+    legalEntityId: "ENT-1", accountingPeriodId: "PER-1", accountingDate: "2026-04-15",
+    narration: "Unbalanced", lines: [
+      { accountId: "ACC-1", description: "Debit", debitAmount: "100", creditAmount: "0" },
+      { accountId: "ACC-2", description: "Credit", debitAmount: "0", creditAmount: "99" }
+    ]
+  }), null);
+  assert.equal(readJournalDraft({
+    legalEntityId: "ENT-1", accountingPeriodId: "PER-1", accountingDate: "2026-04-15",
+    narration: "Floating point input", lines: [
+      { accountId: "ACC-1", description: "Debit", debitAmount: 100, creditAmount: "0" },
+      { accountId: "ACC-2", description: "Credit", debitAmount: "0", creditAmount: "100" }
+    ]
+  }), null);
+  assert.equal(readJournalDraft({
+    legalEntityId: "ENT-1", accountingPeriodId: "PER-1", accountingDate: "2026-04-15",
+    narration: "Too precise", lines: [
+      { accountId: "ACC-1", description: "Debit", debitAmount: "1.00001", creditAmount: "0" },
+      { accountId: "ACC-2", description: "Credit", debitAmount: "0", creditAmount: "1.00001" }
+    ]
+  }), null);
+});
 
 type Row = Record<string, unknown>;
 
@@ -34,6 +97,8 @@ class MemoryDatabase {
 
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return result();
     if (sql.startsWith("SELECT SET_CONFIG(")) return result([{}]);
+    if (sql.startsWith("UPDATE ACCOUNTING_JOURNALS SET STATUS = 'APPROVED'") ||
+      sql.startsWith("UPDATE ACCOUNTING_JOURNALS SET STATUS = 'POSTED'")) return result();
     if (sql.startsWith("SELECT CURRENCY_CODE, NAME, COUNTRY_CODE FROM LEGAL_ENTITIES")) {
       const entity = this.legalEntities.find(item => item.id === values[0]);
       return result(entity ? [{
@@ -160,14 +225,15 @@ class MemoryDatabase {
       return result([component]);
     }
     if (sql.startsWith("UPDATE EMPLOYEE_COMPENSATION_COMPONENTS SET CODE = $1")) {
-      const component = this.compensation.find(item => item.id === values[15]);
+      const component = this.compensation.find(item => item.id === values[17]);
       if (!component) return result();
       Object.assign(component, {
         code: values[0], name: values[1], component_type: values[2], calculation_method: values[3],
         amount: values[4], percentage_basis: values[5], currency_code: values[6], frequency: values[7],
         effective_from: values[8], effective_to: values[9], is_statutory: values[10],
         jurisdiction_code: values[11], source_url: values[12], source_verified_on: values[13],
-        status: values[14], reviewed_by: null, reviewed_at: null
+        status: values[14], reviewed_by: null, reviewed_at: null,
+        tax_treatment: values[15], payroll_category: values[16]
       });
       return result([component]);
     }
@@ -463,6 +529,12 @@ class MemoryDatabase {
       if (index < 0) return result();
       return result(this.expenses.splice(index, 1));
     }
+    if (sql.startsWith("SELECT ADJUSTMENT_TYPE, AMOUNT FROM PAYROLL_ADJUSTMENTS")) {
+      return result([]);
+    }
+    if (sql.startsWith("SELECT UNUSED_LEAVE_AMOUNT, NOTICE_PAY_AMOUNT")) {
+      return result([]);
+    }
     throw new Error(`Unexpected SQL in API test: ${sql}`);
   }
 
@@ -642,6 +714,109 @@ test("requires authentication for business API routes", async () => {
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { message: "Authentication required" });
   }, new MemoryDatabase(), false);
+});
+
+test("accounting setup is hidden from employees and writable finance requests are validated", async () => {
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/accounting/overview");
+    assert.equal(response.status, 403);
+  }, new MemoryDatabase(), true, "employee");
+
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/accounting/companies", "POST", {
+      tallyCompanyName: "Incomplete company"
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), {
+      message: "Legal entity and Tally company name are required; external company ID must be text"
+    });
+  }, new MemoryDatabase(), true, "finance");
+
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/accounting/companies", "POST", {});
+    assert.equal(response.status, 403);
+  }, new MemoryDatabase(), true, "auditor");
+});
+
+test("journal review and posting are unavailable to the journal preparer role", async () => {
+  await withApi(async baseUrl => {
+    assert.equal((await request(baseUrl, "/api/accounting/general-ledger/journals/JRN-1/approve", "POST", {})).status, 403);
+    assert.equal((await request(baseUrl, "/api/accounting/general-ledger/journals/JRN-1/post", "POST", {})).status, 403);
+  }, new MemoryDatabase(), true, "finance");
+
+  await withApi(async baseUrl => {
+    assert.equal((await request(baseUrl, "/api/accounting/general-ledger/journals/JRN-1/approve", "POST", {})).status, 403);
+  }, new MemoryDatabase(), true, "employee");
+
+  await withApi(async baseUrl => {
+    assert.equal((await request(baseUrl, "/api/accounting/general-ledger/journals/JRN-1/approve", "POST", {})).status, 409);
+  }, new MemoryDatabase(), true, "approver");
+});
+
+test("general-ledger edits remain role-gated and journal updates require a balanced draft", async () => {
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/accounting/general-ledger/account-groups/GROUP-1", "PUT", {});
+    assert.equal(response.status, 403);
+  }, new MemoryDatabase(), true, "employee");
+
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/accounting/general-ledger/journals/JRN-1", "PUT", {});
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { message: "Provide a valid, balanced journal draft" });
+  }, new MemoryDatabase(), true, "finance");
+
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/accounting/periods/PERIOD-1", "PUT", {});
+    assert.equal(response.status, 403);
+  }, new MemoryDatabase(), true, "approver");
+});
+
+test("general-ledger journal creation requires decimal-string amounts and an idempotency key", async () => {
+  await withApi(async baseUrl => {
+    const body = {
+      legalEntityId: "ENTITY-1",
+      accountingPeriodId: "PERIOD-1",
+      accountingDate: "2026-04-15",
+      narration: "Opening entry",
+      lines: [
+        { accountId: "ACC-1", description: "Cash", debitAmount: "100", creditAmount: "0" },
+        { accountId: "ACC-2", description: "Capital", debitAmount: "0", creditAmount: "100" }
+      ]
+    };
+    const noKey = await fetch(`${baseUrl}/api/accounting/general-ledger/journals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    assert.equal(noKey.status, 400);
+
+    const imprecise = await fetch(`${baseUrl}/api/accounting/general-ledger/journals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "journal-test-1" },
+      body: JSON.stringify({
+        ...body,
+        lines: [
+          { accountId: "ACC-1", description: "Cash", debitAmount: 100, creditAmount: "0" },
+          { accountId: "ACC-2", description: "Capital", debitAmount: "0", creditAmount: "100" }
+        ]
+      })
+    });
+    assert.equal(imprecise.status, 400);
+  });
+});
+
+test("applies production-safe response headers to every API route", async () => {
+  await withApi(async baseUrl => {
+    const response = await request(baseUrl, "/api/health");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(response.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=(), payment=()");
+    assert.equal(response.headers.get("content-security-policy"), "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    assert.equal(response.headers.get("strict-transport-security"), null);
+  });
 });
 
   test("allows employee reporting conversions but not budget access", async () => {
@@ -1151,10 +1326,16 @@ test("runs ordered SQL migrations once and records legacy-safe payroll schema", 
 
   assert.deepEqual([...applied].sort(), [
     "000_core", "001_employee_payroll", "002_currency_and_exchange_rates",
-    "003_expense_workflows_budgets", "004_workspace_security"
+    "003_expense_workflows_budgets", "004_workspace_security",
+    "005_payroll_compliance_foundation", "006_nepal_payroll_foundation",
+    "007_identity_mfa_security", "008_payroll_financial_controls",
+    "009_nepal_payment_adapter_foundation", "010_multi_country_foundation",
+    "011_accounting_foundation", "012_accounting_integrity_controls",
+    "013_accounting_allocation_integrity", "014_general_ledger_engine",
+    "015_general_ledger_crud"
   ]);
   assert.equal(releases, 2);
-  assert.equal(statements.filter(statement => statement === "COMMIT").length, 5);
+  assert.equal(statements.filter(statement => statement === "COMMIT").length, 16);
   const payrollMigration = statements.find(statement => statement.includes("INSERT INTO employee_compensation_components")) ?? "";
   assert.match(payrollMigration, /WHERE NOT EXISTS/i);
   assert.match(payrollMigration, /CURRENT_DATE/i);
@@ -1162,6 +1343,26 @@ test("runs ordered SQL migrations once and records legacy-safe payroll schema", 
   const expenseWorkflowMigration = statements.find(statement => statement.includes("CREATE TABLE IF NOT EXISTS expense_approvals")) ?? "";
   assert.match(expenseWorkflowMigration, /CREATE TABLE IF NOT EXISTS expense_budgets/i);
   assert.match(expenseWorkflowMigration, /ON DELETE CASCADE/i);
+  const accountingMigration = statements.find(statement => statement.includes("CREATE TABLE IF NOT EXISTS accounting_companies")) ?? "";
+  assert.match(accountingMigration, /CREATE TABLE IF NOT EXISTS accounting_vouchers/i);
+  assert.match(accountingMigration, /CREATE TABLE IF NOT EXISTS tally_sync_queue/i);
+  assert.match(accountingMigration, /ENABLE ROW LEVEL SECURITY/i);
+  const accountingIntegrityMigration = statements.find(statement => statement.includes("prevent_accounting_sync_log_mutation")) ?? "";
+  assert.match(accountingIntegrityMigration, /FOREIGN KEY \(workspace_id, accounting_voucher_id, accounting_company_id, legal_entity_id\)/i);
+  assert.match(accountingIntegrityMigration, /synchronization logs are append-only/i);
+  const accountingAllocationMigration = statements.find(statement => statement.includes("cost_centres_same_entity_department")) ?? "";
+  assert.match(accountingAllocationMigration, /Activated ledger mappings cannot be deleted/i);
+  const generalLedgerMigration = statements.find(statement => statement.includes("CREATE TABLE IF NOT EXISTS accounting_journals")) ?? "";
+  assert.match(generalLedgerMigration, /CREATE TABLE IF NOT EXISTS accounting_journal_lines/i);
+  assert.match(generalLedgerMigration, /guard_accounting_journal_transition/i);
+  assert.match(generalLedgerMigration, /Posted journal entries are immutable/i);
+  assert.match(generalLedgerMigration, /Only an approver can approve a journal/i);
+  assert.match(generalLedgerMigration, /account_name_snapshot/i);
+  assert.match(generalLedgerMigration, /FORCE ROW LEVEL SECURITY/i);
+  const generalLedgerCrudMigration = statements.find(statement => statement.includes("accounting_journals_delete_draft")) ?? "";
+  assert.match(generalLedgerCrudMigration, /status = 'draft'/i);
+  assert.match(generalLedgerCrudMigration, /created_by_user_id/i);
+  assert.match(generalLedgerCrudMigration, /accounting_journal_lines_delete_draft/i);
 });
 
 test("creates payroll periods, snapshots compensation, requires statutory review, and records approvals", async () => {

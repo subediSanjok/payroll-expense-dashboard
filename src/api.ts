@@ -8,8 +8,20 @@ import type {
   Expense,
   ExchangeRate,
   LegalEntity,
+  AccountingCompany,
+  AccountingCostCentre,
+  AccountingLedger,
+  AccountingMappingValidation,
+  AccountingOverview,
+  AccountingPeriod,
+  GeneralLedgerAccount,
+  GeneralLedgerAccountGroup,
+  GeneralLedgerJournal,
+  GeneralLedgerJournalDraft,
+  LedgerMapping,
   PayrollPeriod,
-  ReportingConversion
+  ReportingConversion,
+  TrialBalance
 } from "./types";
 
 export type AuthSession = {
@@ -80,10 +92,17 @@ export function setApiSecurityContext(workspaceId: string | null, csrfToken: str
 
 export const api = {
   getAuthSession: () => request<AuthSession>("/api/auth/session"),
-  login: (email: string, password: string) =>
+  getMfaStatus: () => request<{ required: boolean; status: string; confirmedAt: string | null }>("/api/auth/mfa/status"),
+  enrollMfa: () => request<{ id: string; status: string; secret: string; otpauthUri: string }>("/api/auth/mfa/enroll", {
+    method: "POST", body: "{}"
+  }),
+  confirmMfa: (code: string) => request<{ required: boolean; status: string; confirmedAt: string }>("/api/auth/mfa/confirm", {
+    method: "POST", body: JSON.stringify({ code })
+  }),
+  login: (email: string, password: string, mfaCode?: string) =>
     request<Pick<AuthSession, "user" | "workspaces" | "selectedWorkspaceId" | "csrfToken">>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email, password, mfaCode: mfaCode || null })
     }),
   bootstrapOwner: (input: { displayName: string; email: string; password: string; setupToken: string; workspaceName: string }) =>
     request<Pick<AuthSession, "user" | "workspaces" | "selectedWorkspaceId" | "csrfToken">>("/api/auth/bootstrap", {
@@ -173,6 +192,39 @@ export const api = {
     request<PayrollPeriod>("/api/payroll/periods", { method: "POST", body: JSON.stringify(period) }),
   calculatePayrollPeriod: (id: string) =>
     request<PayrollPeriod>(`/api/payroll/periods/${id}/calculate`, { method: "POST" }),
+  createPayrollAdjustment: (id: string, adjustment: {
+    employeeId: string; code: string; name: string; adjustmentType: "earning" | "deduction";
+    amount: number | string; reason: string; effectiveDate: string;
+  }) => request<Record<string, unknown>>(`/api/payroll/periods/${id}/adjustments`, {
+    method: "POST", body: JSON.stringify(adjustment)
+  }),
+  createPayrollFinalSettlement: (id: string, settlement: {
+    employeeId: string; separationDate: string; reason: string;
+    unusedLeaveAmount: number | string; noticePayAmount: number | string;
+    gratuityAmount: number | string; providentFundAmount: number | string;
+    deductionsAmount: number | string;
+  }) => request<Record<string, unknown>>(`/api/payroll/periods/${id}/final-settlements`, {
+    method: "POST", body: JSON.stringify(settlement)
+  }),
+  preparePayrollBatch: (periodId: string) =>
+    request<Record<string, unknown>>(`/api/payroll/periods/${periodId}/prepare-batch`, { method: "POST" }),
+  lockPayrollBatch: (batchId: string) =>
+    request<Record<string, unknown>>(`/api/payroll/batches/${batchId}/lock`, { method: "POST" }),
+  submitPayrollBatch: (batchId: string) =>
+    request<Record<string, unknown>>(`/api/payroll/batches/${batchId}/submit`, { method: "POST" }),
+  approvePayrollBatch: (batchId: string, comment?: string) =>
+    request<Record<string, unknown>>(`/api/payroll/batches/${batchId}/approve`, {
+      method: "POST", body: JSON.stringify({ comment })
+    }),
+  rejectPayrollBatch: (batchId: string, reason: string) =>
+    request<Record<string, unknown>>(`/api/payroll/batches/${batchId}/reject`, {
+      method: "POST", body: JSON.stringify({ reason })
+    }),
+  generateSandboxPaymentFile: (batchId: string) =>
+    request<{ file: Record<string, unknown>; content: string }>(`/api/payroll/batches/${batchId}/payment-file/sandbox`, {
+      method: "POST"
+    }),
+  getCountryModules: () => request<Array<Record<string, unknown>>>("/api/country-modules"),
   submitPayrollPeriod: (id: string, actorName: string, comment?: string) =>
     request<PayrollPeriod>(`/api/payroll/periods/${id}/submit`, {
       method: "POST", body: JSON.stringify({ actorName, comment })
@@ -207,5 +259,110 @@ export const api = {
   deleteBudget: (id: string) =>
     request<{ message: string }>(`/api/budgets/${encodeURIComponent(id)}`, { method: "DELETE" }),
   getBudgetAnalysis: (periodMonth: string, legalEntityId?: string) =>
-    request<BudgetAnalysis>(`/api/budgets/analysis?month=${encodeURIComponent(periodMonth)}${legalEntityId ? `&legalEntityId=${encodeURIComponent(legalEntityId)}` : ""}`)
+    request<BudgetAnalysis>(`/api/budgets/analysis?month=${encodeURIComponent(periodMonth)}${legalEntityId ? `&legalEntityId=${encodeURIComponent(legalEntityId)}` : ""}`),
+  getAccountingOverview: () => request<AccountingOverview>("/api/accounting/overview"),
+  getAccountingCompanies: () => request<AccountingCompany[]>("/api/accounting/companies"),
+  createAccountingCompany: (input: {
+    legalEntityId: string; tallyCompanyName: string; externalCompanyId?: string | null;
+  }) => request<AccountingCompany>("/api/accounting/companies", {
+    method: "POST", body: JSON.stringify(input)
+  }),
+  getAccountingLedgers: (companyId: string) =>
+    request<AccountingLedger[]>(`/api/accounting/companies/${encodeURIComponent(companyId)}/ledgers`),
+  getLedgerMappings: (companyId?: string) =>
+    request<LedgerMapping[]>(`/api/accounting/mappings${companyId ? `?companyId=${encodeURIComponent(companyId)}` : ""}`),
+  createLedgerMapping: (input: {
+    accountingCompanyId: string; accountingLedgerId: string; sourceCode: string;
+    departmentId?: string | null; costCentreId?: string | null; effectiveFrom: string;
+  }) => request<LedgerMapping>("/api/accounting/mappings", {
+    method: "POST", body: JSON.stringify(input)
+  }),
+  validateLedgerMapping: (id: string) =>
+    request<AccountingMappingValidation>(`/api/accounting/mappings/${encodeURIComponent(id)}/validate`, {
+      method: "POST", body: "{}"
+    }),
+  activateLedgerMapping: (id: string) =>
+    request<LedgerMapping>(`/api/accounting/mappings/${encodeURIComponent(id)}/activate`, {
+      method: "POST", body: "{}"
+    }),
+  getAccountingCostCentres: (legalEntityId?: string) =>
+    request<AccountingCostCentre[]>(`/api/accounting/cost-centres${legalEntityId ? `?legalEntityId=${encodeURIComponent(legalEntityId)}` : ""}`),
+  createAccountingCostCentre: (input: {
+    legalEntityId: string; departmentId?: string | null; code: string; name: string;
+  }) => request<AccountingCostCentre>("/api/accounting/cost-centres", {
+    method: "POST", body: JSON.stringify(input)
+  }),
+  getAccountingPeriods: (legalEntityId?: string) =>
+    request<AccountingPeriod[]>(`/api/accounting/periods${legalEntityId ? `?legalEntityId=${encodeURIComponent(legalEntityId)}` : ""}`),
+  createAccountingPeriod: (input: Pick<AccountingPeriod, "legalEntityId" | "name" | "startDate" | "endDate">) =>
+    request<AccountingPeriod>("/api/accounting/periods", { method: "POST", body: JSON.stringify(input) }),
+  updateAccountingPeriod: (id: string, input: Pick<AccountingPeriod, "legalEntityId" | "name" | "startDate" | "endDate">) =>
+    request<AccountingPeriod>(`/api/accounting/periods/${encodeURIComponent(id)}`, {
+      method: "PUT", body: JSON.stringify(input)
+    }),
+  deleteAccountingPeriod: (id: string) =>
+    request<{ deleted: boolean }>(`/api/accounting/periods/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getGeneralLedgerAccountGroups: (legalEntityId: string) =>
+    request<GeneralLedgerAccountGroup[]>(`/api/accounting/general-ledger/account-groups?legalEntityId=${encodeURIComponent(legalEntityId)}`),
+  createGeneralLedgerAccountGroup: (input: {
+    legalEntityId: string; parentGroupId?: string | null; code: string; name: string;
+    accountType: GeneralLedgerAccountGroup["accountType"];
+  }) => request<GeneralLedgerAccountGroup>("/api/accounting/general-ledger/account-groups", {
+    method: "POST", body: JSON.stringify(input)
+  }),
+  updateGeneralLedgerAccountGroup: (id: string, input: {
+    legalEntityId: string; parentGroupId?: string | null; code: string; name: string;
+    accountType: GeneralLedgerAccountGroup["accountType"];
+  }) => request<GeneralLedgerAccountGroup>(`/api/accounting/general-ledger/account-groups/${encodeURIComponent(id)}`, {
+    method: "PUT", body: JSON.stringify(input)
+  }),
+  deleteGeneralLedgerAccountGroup: (id: string) =>
+    request<{ deleted: boolean }>(`/api/accounting/general-ledger/account-groups/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getGeneralLedgerAccounts: (legalEntityId: string) =>
+    request<GeneralLedgerAccount[]>(`/api/accounting/general-ledger/accounts?legalEntityId=${encodeURIComponent(legalEntityId)}`),
+  createGeneralLedgerAccount: (input: {
+    legalEntityId: string; accountGroupId: string; code: string; name: string;
+    accountType: GeneralLedgerAccountGroup["accountType"];
+  }) => request<GeneralLedgerAccount>("/api/accounting/general-ledger/accounts", {
+    method: "POST", body: JSON.stringify(input)
+  }),
+  updateGeneralLedgerAccount: (id: string, input: {
+    legalEntityId: string; accountGroupId: string; code: string; name: string;
+    accountType: GeneralLedgerAccountGroup["accountType"];
+  }) => request<GeneralLedgerAccount>(`/api/accounting/general-ledger/accounts/${encodeURIComponent(id)}`, {
+    method: "PUT", body: JSON.stringify(input)
+  }),
+  deleteGeneralLedgerAccount: (id: string) =>
+    request<{ deleted: boolean }>(`/api/accounting/general-ledger/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getGeneralLedgerJournals: (legalEntityId: string) =>
+    request<GeneralLedgerJournal[]>(`/api/accounting/general-ledger/journals?legalEntityId=${encodeURIComponent(legalEntityId)}`),
+  createGeneralLedgerJournal: (input: GeneralLedgerJournalDraft, idempotencyKey: string) => request<GeneralLedgerJournal>("/api/accounting/general-ledger/journals", {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify(input)
+  }),
+  updateGeneralLedgerJournal: (id: string, input: GeneralLedgerJournalDraft) =>
+    request<GeneralLedgerJournal>(`/api/accounting/general-ledger/journals/${encodeURIComponent(id)}`, {
+      method: "PUT", body: JSON.stringify(input)
+    }),
+  deleteGeneralLedgerJournal: (id: string) =>
+    request<{ deleted: boolean }>(`/api/accounting/general-ledger/journals/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  submitGeneralLedgerJournal: (id: string) =>
+    request<GeneralLedgerJournal>(`/api/accounting/general-ledger/journals/${encodeURIComponent(id)}/submit`, {
+      method: "POST", body: "{}"
+    }),
+  approveGeneralLedgerJournal: (id: string) =>
+    request<GeneralLedgerJournal>(`/api/accounting/general-ledger/journals/${encodeURIComponent(id)}/approve`, {
+      method: "POST", body: "{}"
+    }),
+  postGeneralLedgerJournal: (id: string) =>
+    request<GeneralLedgerJournal>(`/api/accounting/general-ledger/journals/${encodeURIComponent(id)}/post`, {
+      method: "POST", body: "{}"
+    }),
+  lockAccountingPeriod: (id: string) =>
+    request<Pick<AccountingPeriod, "id" | "legalEntityId" | "name" | "status" | "lockedAt">>(`/api/accounting/general-ledger/periods/${encodeURIComponent(id)}/lock`, {
+      method: "POST", body: "{}"
+    }),
+  getGeneralLedgerTrialBalance: (legalEntityId: string, from: string, to: string) =>
+    request<TrialBalance>(`/api/accounting/general-ledger/trial-balance?legalEntityId=${encodeURIComponent(legalEntityId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
 };

@@ -10,6 +10,11 @@ import { isSupportedCurrencyCode } from "./currency-utils.js";
 import { createBudgetRouter } from "./budget-routes.js";
 import { createOrganizationRouter } from "./organization-routes.js";
 import { createPayrollRouter } from "./payroll-routes.js";
+import { createComplianceRouter } from "./compliance-routes.js";
+import { createPaymentRouter } from "./payment-routes.js";
+import { createCountryRouter } from "./country-routes.js";
+import { createAccountingRouter } from "./accounting-routes.js";
+import { createAccountingEngineRouter } from "./accounting-engine-routes.js";
 import {
   authorizeBusinessRequest,
   createAuthRouter,
@@ -28,14 +33,28 @@ const corsOrigins = configuredOrigins?.length
   ? configuredOrigins
   : ["http://localhost:5173", "http://127.0.0.1:5173"];
 
+function apiSecurityHeaders(_request: Request, response: Response, next: NextFunction) {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("X-Frame-Options", "DENY");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  response.setHeader("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  if (process.env.NODE_ENV === "production") {
+    response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+}
+
 export function createApp(baseDatabase: ApiDatabase = pool, options: AppOptions = {}) {
   const app = express();
   const allowedOrigins = new Set(corsOrigins);
   const database = createTenantAwarePool(baseDatabase);
+  app.use(apiSecurityHeaders);
   app.use(cors({
     origin: corsOrigins,
     credentials: true,
-    allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Workspace-Id"],
+    allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Workspace-Id", "Idempotency-Key"],
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
   }));
   app.use(express.json({ limit: "1mb" }));
@@ -63,6 +82,11 @@ export function createApp(baseDatabase: ApiDatabase = pool, options: AppOptions 
   app.use("/api", createCurrencyRouter(database));
   app.use("/api", createBudgetRouter(database));
   app.use("/api", createOrganizationRouter(database));
+  app.use("/api", createComplianceRouter(database));
+  app.use("/api", createPaymentRouter(database));
+  app.use("/api", createCountryRouter(database));
+  app.use("/api", createAccountingRouter(database));
+  app.use("/api", createAccountingEngineRouter(database));
   app.use("/api", createPayrollRouter(database));
 
   app.get("/api/employees", async (_req, res, next) => {

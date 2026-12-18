@@ -96,6 +96,8 @@ export type CompensationComponent = {
   sourceVerifiedOn: string | null;
   reviewedBy: string | null;
   status: "draft" | "reviewed" | "inactive";
+  taxTreatment?: "taxable" | "non_taxable" | "exempt" | "statutory_employee" | "statutory_employer";
+  payrollCategory?: "base_salary" | "allowance" | "overtime" | "bonus" | "deduction" | "employer_contribution" | "adjustment" | "final_settlement";
 };
 
 export type PayrollFrequency = "monthly" | "semi_monthly" | "biweekly" | "weekly" | "custom";
@@ -131,6 +133,10 @@ export type PayrollItem = {
   totalDeductions: number | string;
   employerContributions: number | string;
   netAmount: number | string;
+  taxableEarnings?: number | string;
+  nonTaxableEarnings?: number | string;
+  overtimeEarnings?: number | string;
+  bonusEarnings?: number | string;
   components: PayrollItemComponent[];
 };
 export type PayrollPeriod = {
@@ -179,4 +185,157 @@ export type ReportingConversion = {
   rateType: "demo" | "verified" | "identity" | null;
   effectiveFrom: string | null;
   sources: string[];
+};
+
+export type AccountingOverview = {
+  companyCount: number;
+  ledgerCount: number;
+  activeMappingCount: number;
+  costCentreCount: number;
+  openPeriodCount: number;
+};
+
+export type AccountingCompany = {
+  id: string;
+  legalEntityId: string;
+  legalEntityName: string | null;
+  tallyCompanyName: string;
+  externalCompanyId: string | null;
+  currencyCode: string;
+  identityStatus: "unverified" | "verified" | "disabled";
+  connectionStatus: "unconfigured" | "disconnected" | "healthy" | "offline" | "revoked";
+  createdAt: string;
+};
+
+export type AccountingLedger = {
+  id: string;
+  accountingCompanyId: string;
+  ledgerName: string;
+  parentGroup: string | null;
+  verificationStatus: "unverified" | "verified" | "inactive";
+  importedAt: string | null;
+};
+
+export type GeneralLedgerAccountGroup = {
+  id: string;
+  legalEntityId: string;
+  parentGroupId: string | null;
+  code: string;
+  name: string;
+  accountType: "asset" | "liability" | "equity" | "income" | "expense";
+  status: "active" | "inactive";
+};
+
+export type GeneralLedgerAccount = {
+  id: string;
+  legalEntityId: string;
+  accountGroupId: string;
+  groupName: string | null;
+  code: string;
+  name: string;
+  accountType: GeneralLedgerAccountGroup["accountType"];
+  status: "active" | "inactive";
+};
+
+export type GeneralLedgerJournal = {
+  id: string;
+  legalEntityId: string;
+  accountingPeriodId: string;
+  journalNumber: string | null;
+  sourceType: "manual" | "payroll" | "expense" | "reversal";
+  sourceRecordId: string | null;
+  accountingDate: string;
+  currencyCode: string;
+  narration: string;
+  status: "draft" | "pending_review" | "approved" | "posted";
+  createdByUserId: string;
+  approvedByUserId: string | null;
+  postedByUserId: string | null;
+  postedAt: string | null;
+  debitTotal: string;
+  creditTotal: string;
+  lines: Array<{
+    accountId: string;
+    accountCode: string;
+    accountName: string;
+    description: string;
+    debitAmount: string;
+    creditAmount: string;
+  }>;
+};
+
+export type GeneralLedgerJournalDraft = {
+  legalEntityId: string;
+  accountingPeriodId: string;
+  accountingDate: string;
+  narration: string;
+  lines: Array<{
+    accountId: string;
+    description: string;
+    debitAmount: string;
+    creditAmount: string;
+  }>;
+};
+
+export type AccountingPeriod = {
+  id: string;
+  legalEntityId: string;
+  legalEntityName: string | null;
+  name: string;
+  startDate: string;
+  endDate: string;
+  status: "open" | "locked";
+  lockedAt: string | null;
+};
+
+export type TrialBalance = {
+  legalEntityId: string;
+  currencyCode: string;
+  from: string;
+  to: string;
+  accounts: Array<{
+    accountId: string;
+    code: string;
+    name: string;
+    accountType: GeneralLedgerAccountGroup["accountType"];
+    debitTotal: string;
+    creditTotal: string;
+  }>;
+  debitTotal: string;
+  creditTotal: string;
+};
+
+export type AccountingCostCentre = {
+  id: string;
+  legalEntityId: string;
+  legalEntityName: string | null;
+  departmentId: string | null;
+  departmentName: string | null;
+  code: string;
+  name: string;
+  status: "active" | "inactive";
+  createdAt: string;
+};
+
+export type LedgerMapping = {
+  id: string;
+  accountingCompanyId: string;
+  legalEntityId: string;
+  sourceCode: string;
+  accountingLedgerId: string;
+  ledgerName: string | null;
+  departmentId: string | null;
+  costCentreId: string | null;
+  mappingVersion: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  status: "draft" | "active" | "superseded" | "inactive";
+  verificationStatus: "unverified" | "verified" | "inactive";
+  createdAt: string;
+};
+
+export type AccountingMappingValidation = {
+  valid: boolean;
+  issues: string[];
+  mapping: LedgerMapping;
 };

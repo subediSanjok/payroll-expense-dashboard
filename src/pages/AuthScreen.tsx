@@ -18,6 +18,7 @@ export default function AuthScreen() {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
   const [setupToken, setSetupToken] = useState("");
   const [workspaceName, setWorkspaceName] = useState("");
   const [notice, setNotice] = useState("");
@@ -35,7 +36,7 @@ export default function AuthScreen() {
     setNotice("");
     try {
       if (mode === "sign-in") {
-        await signIn(email, password);
+        await signIn(email, password, mfaCode || undefined);
       } else if (mode === "bootstrap") {
         await bootstrap({ displayName, email, password, setupToken, workspaceName });
       } else if (mode === "invite") {
@@ -109,6 +110,19 @@ export default function AuthScreen() {
             />
             {mode !== "sign-in" && <small>Use at least 12 characters.</small>}
           </label>
+          {mode === "sign-in" && (
+            <label>Authenticator code <span>(if MFA is enabled)</span>
+              <input
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                value={mfaCode}
+                onChange={event => setMfaCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="123456"
+              />
+            </label>
+          )}
           <button type="submit" className="primary-button auth-submit" disabled={busy}>
             {busy ? "Please wait…" : mode === "sign-in" ? "Sign in" : mode === "bootstrap" ? "Create workspace" : mode === "invite" ? "Accept invitation" : "Update password"}
           </button>

@@ -7,6 +7,16 @@ export type CompensationFrequency = "monthly" | "one_time";
 export type CompensationType = "earning" | "deduction" | "employer_contribution";
 export type CalculationMethod = "fixed" | "percentage";
 export type MoneyValue = number | string;
+export type TaxTreatment = "taxable" | "non_taxable" | "exempt" | "statutory_employee" | "statutory_employer";
+export type PayrollCategory =
+  | "base_salary"
+  | "allowance"
+  | "overtime"
+  | "bonus"
+  | "deduction"
+  | "employer_contribution"
+  | "adjustment"
+  | "final_settlement";
 
 export type CompensationInput = {
   id: string;
@@ -26,6 +36,8 @@ export type CompensationInput = {
   sourceVerifiedOn: string | null;
   reviewedBy: string | null;
   status: "draft" | "reviewed" | "inactive";
+  taxTreatment?: TaxTreatment;
+  payrollCategory?: PayrollCategory;
 };
 
 export type PayrollWindow = {
@@ -42,6 +54,23 @@ export type PayrollCalculation = {
   employerContributions: string;
   netAmount: string;
   components: CalculatedComponent[];
+  taxableEarnings: string;
+  nonTaxableEarnings: string;
+  overtimeEarnings: string;
+  bonusEarnings: string;
+};
+
+export type PayrollAdjustmentInput = {
+  adjustmentType: "earning" | "deduction";
+  amount: MoneyValue;
+};
+
+export type FinalSettlementInput = {
+  unusedLeaveAmount: MoneyValue;
+  noticePayAmount: MoneyValue;
+  gratuityAmount: MoneyValue;
+  providentFundAmount: MoneyValue;
+  deductionsAmount: MoneyValue;
 };
 
 export class PayrollConfigurationError extends Error {
@@ -204,12 +233,71 @@ export function calculatePayroll(
     throw new PayrollConfigurationError("Configured deductions exceed gross earnings. Review the compensation components before calculating this period.");
   }
 
+  let taxableEarnings = periodBaseSalary;
+  let nonTaxableEarnings = new Decimal(0);
+  let overtimeEarnings = new Decimal(0);
+  let bonusEarnings = new Decimal(0);
+  for (const component of earnings) {
+    const amount = earningAmounts.get(component.id) ?? new Decimal(0);
+    if (component.taxTreatment === "non_taxable" || component.taxTreatment === "exempt") {
+      nonTaxableEarnings = nonTaxableEarnings.plus(amount);
+    } else {
+      taxableEarnings = taxableEarnings.plus(amount);
+    }
+    if (component.payrollCategory === "overtime") overtimeEarnings = overtimeEarnings.plus(amount);
+    if (component.payrollCategory === "bonus") bonusEarnings = bonusEarnings.plus(amount);
+  }
+
   const digits = currencyDigits(currencyCode);
   return {
     grossEarnings: grossEarnings.toFixed(digits),
     totalDeductions: totalDeductions.toFixed(digits),
     employerContributions: employerContributions.toFixed(digits),
     netAmount: netAmount.toFixed(digits),
-    components: calculatedComponents
+    components: calculatedComponents,
+    taxableEarnings: roundCurrency(taxableEarnings, currencyCode).toFixed(digits),
+    nonTaxableEarnings: roundCurrency(nonTaxableEarnings, currencyCode).toFixed(digits),
+    overtimeEarnings: roundCurrency(overtimeEarnings, currencyCode).toFixed(digits),
+    bonusEarnings: roundCurrency(bonusEarnings, currencyCode).toFixed(digits)
+  };
+}
+
+export function calculatePayrollAdjustment(
+  adjustments: PayrollAdjustmentInput[],
+  currencyCode: string
+) {
+  let earnings = new Decimal(0);
+  let deductions = new Decimal(0);
+  for (const adjustment of adjustments) {
+    const amount = roundCurrency(new Decimal(adjustment.amount), currencyCode);
+    if (adjustment.adjustmentType === "earning") earnings = earnings.plus(amount);
+    else deductions = deductions.plus(amount);
+  }
+  return {
+    earnings: roundCurrency(earnings, currencyCode).toFixed(currencyDigits(currencyCode)),
+    deductions: roundCurrency(deductions, currencyCode).toFixed(currencyDigits(currencyCode)),
+    net: roundCurrency(earnings.minus(deductions), currencyCode).toFixed(currencyDigits(currencyCode))
+  };
+}
+
+export function calculateFinalSettlement(
+  input: FinalSettlementInput,
+  currencyCode: string
+) {
+  const gross = [
+    input.unusedLeaveAmount,
+    input.noticePayAmount,
+    input.gratuityAmount,
+    input.providentFundAmount
+  ].reduce((total, amount) => total.plus(new Decimal(amount)), new Decimal(0));
+  const deductions = new Decimal(input.deductionsAmount);
+  const net = roundCurrency(gross.minus(deductions), currencyCode);
+  if (net.isNegative()) {
+    throw new PayrollConfigurationError("Final settlement deductions exceed settlement earnings.");
+  }
+  return {
+    gross: roundCurrency(gross, currencyCode).toFixed(currencyDigits(currencyCode)),
+    deductions: roundCurrency(deductions, currencyCode).toFixed(currencyDigits(currencyCode)),
+    net: net.toFixed(currencyDigits(currencyCode))
   };
 }

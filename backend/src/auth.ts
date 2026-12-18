@@ -1,4 +1,13 @@
-import { createHash, randomBytes, randomUUID, scrypt as callbackScrypt, timingSafeEqual } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  scrypt as callbackScrypt,
+  timingSafeEqual
+} from "node:crypto";
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import type { Pool } from "pg";
 import { withSecurityContext, type SecurityContext } from "./security-context.js";
@@ -63,6 +72,101 @@ function tokenHash(token: string) {
 
 function randomToken() {
   return randomBytes(32).toString("base64url");
+}
+
+function mfaEncryptionKey() {
+  const configured = process.env.MFA_ENCRYPTION_KEY;
+  if (!configured) throw new Error("MFA_ENCRYPTION_KEY is required before MFA enrollment");
+  const key = configured.length === 64 && /^[a-f0-9]+$/i.test(configured)
+    ? Buffer.from(configured, "hex")
+    : Buffer.from(configured, "base64");
+  if (key.length !== 32) throw new Error("MFA_ENCRYPTION_KEY must be a 32-byte hex or base64 key");
+  return key;
+}
+
+function encryptMfaSecret(secret: string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", mfaEncryptionKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  return {
+    ciphertext: ciphertext.toString("base64"),
+    iv: iv.toString("base64"),
+    authTag: cipher.getAuthTag().toString("base64")
+  };
+}
+
+function decryptMfaSecret(ciphertext: string, iv: string, authTag: string) {
+  const decipher = createDecipheriv("aes-256-gcm", mfaEncryptionKey(), Buffer.from(iv, "base64"));
+  decipher.setAuthTag(Buffer.from(authTag, "base64"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(ciphertext, "base64")),
+    decipher.final()
+  ]).toString("utf8");
+}
+
+function base32Encode(value: Buffer) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let buffer = 0;
+  let output = "";
+  for (const byte of value) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += alphabet[(buffer >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) output += alphabet[(buffer << (5 - bits)) & 31];
+  return output;
+}
+
+function base32Decode(value: string) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const normalized = value.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let buffer = 0;
+  const output: number[] = [];
+  for (const character of normalized) {
+    const index = alphabet.indexOf(character);
+    if (index < 0) continue;
+    buffer = (buffer << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      output.push((buffer >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(output);
+}
+
+function totpCode(secret: string, timestamp = Date.now()) {
+  const counter = Math.floor(timestamp / 30_000);
+  const counterBuffer = Buffer.alloc(8);
+  counterBuffer.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", base32Decode(secret)).update(counterBuffer).digest();
+  const finalByte = digest[digest.length - 1];
+  if (finalByte === undefined) throw new Error("TOTP HMAC returned no digest");
+  const offset = finalByte & 15;
+  const byte0 = digest[offset] ?? 0;
+  const byte1 = digest[offset + 1] ?? 0;
+  const byte2 = digest[offset + 2] ?? 0;
+  const byte3 = digest[offset + 3] ?? 0;
+  const binary =
+    ((byte0 & 127) << 24) |
+    ((byte1 & 255) << 16) |
+    ((byte2 & 255) << 8) |
+    (byte3 & 255);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function verifyTotp(secret: string, code: string) {
+  if (!/^\d{6}$/.test(code)) return false;
+  const now = Date.now();
+  for (const step of [-1, 0, 1]) {
+    if (constantTimeEqual(totpCode(secret, now + step * 30_000), code)) return true;
+  }
+  return false;
 }
 
 function constantTimeEqual(left: string, right: string) {
@@ -168,14 +272,17 @@ async function getMemberships(database: AuthDatabase, userId: string) {
   return result.rows;
 }
 
-async function createSession(database: AuthDatabase, userId: string) {
+async function createSession(database: AuthDatabase, userId: string, mfaVerified = false) {
   const token = randomToken();
   const csrfToken = randomToken();
   const expiresAt = new Date(Date.now() + sessionLifetimeMs);
   await database.query(
-    `INSERT INTO user_sessions (id, user_id, token_hash, csrf_token, expires_at)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [`SES-${randomUUID()}`, userId, tokenHash(token), csrfToken, expiresAt]
+    `INSERT INTO user_sessions (id, user_id, token_hash, csrf_token, expires_at, mfa_verified_at, mfa_method)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      `SES-${randomUUID()}`, userId, tokenHash(token), csrfToken, expiresAt,
+      mfaVerified ? new Date() : null, mfaVerified ? "totp" : null
+    ]
   );
   return { token, csrfToken, expiresAt };
 }
@@ -234,7 +341,9 @@ async function clearLoginLimit(database: AuthDatabase, email: string, ip: string
 
 async function issueLoginResponse(
   database: AuthDatabase,
-  user: { id: string; email: string; display_name: string },
+  tenantDatabase: QueryDatabase,
+  user: { id: string; email: string; display_name: string; mfa_required?: boolean },
+  mfaCode: string | null,
   response: Response
 ) {
   const memberships = await getMemberships(database, user.id);
@@ -242,7 +351,48 @@ async function issueLoginResponse(
     response.status(403).json({ message: "This account has no active workspace membership" });
     return;
   }
-  const session = await createSession(database, user.id);
+  let mfaVerified = false;
+  if (Boolean(user.mfa_required)) {
+    if (!mfaCode) {
+      response.status(403).json({ message: "A multi-factor authentication code is required", mfaRequired: true });
+      return;
+    }
+    const totpResult = await database.query(
+      "SELECT secret_ciphertext, secret_iv, secret_auth_tag FROM user_mfa_totp WHERE user_id = $1 AND status = 'enabled'",
+      [user.id]
+    );
+    if (!totpResult.rows[0]) {
+      response.status(403).json({ message: "Multi-factor authentication is required but no factor is enabled", mfaRequired: true });
+      return;
+    }
+    const row = totpResult.rows[0];
+    let secret: string;
+    try {
+      secret = decryptMfaSecret(
+        String(row.secret_ciphertext),
+        String(row.secret_iv),
+        String(row.secret_auth_tag)
+      );
+    } catch {
+      response.status(500).json({ message: "MFA secret could not be decrypted" });
+      return;
+    }
+    if (!verifyTotp(secret, mfaCode)) {
+      response.status(401).json({ message: "The multi-factor authentication code is incorrect", mfaRequired: true });
+      return;
+    }
+    mfaVerified = true;
+  }
+  const session = await createSession(database, user.id, mfaVerified);
+  const membership = memberships[0];
+  await addAuthAuditEvent(tenantDatabase, {
+    workspaceId: String(membership.workspace_id),
+    userId: user.id,
+    role: String(membership.role),
+    employeeId: membership.employee_id == null ? null : String(membership.employee_id),
+    entityIds: [],
+    allEntities: membership.role === "owner" || membership.role === "admin" || Boolean(membership.all_entities)
+  }, "sign_in", "session", String(user.id));
   setSessionCookie(response, session.token);
   response.json({
     user: { id: user.id, email: user.email, displayName: user.display_name },
@@ -257,7 +407,7 @@ async function resolvePrincipal(database: AuthDatabase, request: Request): Promi
   const token = readCookie(request, "payday_session");
   if (!token || token.length > 128) return null;
   const sessionResult = await database.query(
-    `SELECT s.user_id, s.csrf_token, u.email, u.display_name
+    `SELECT s.user_id, s.csrf_token, s.mfa_verified_at, u.email, u.display_name, u.mfa_required
      FROM user_sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1
@@ -268,6 +418,7 @@ async function resolvePrincipal(database: AuthDatabase, request: Request): Promi
   );
   const session = sessionResult.rows[0];
   if (!session) return null;
+  if (Boolean(session.mfa_required) && session.mfa_verified_at == null) return null;
   const memberships = await getMemberships(database, String(session.user_id));
   if (memberships.length === 0) return null;
   const requestedWorkspace = request.get("x-workspace-id");
@@ -392,6 +543,8 @@ export function authorizeBusinessRequest(request: Request, response: Response, n
   const isCurrency = ["/reporting-currency", "/exchange-rates", "/reporting-conversions"].includes(path);
   const isOrganization = path.startsWith("/legal-entities") || path.startsWith("/departments");
   const isEmployee = path === "/employees" || /^\/employees\/[^/]+$/.test(path);
+  const isCompliance = path.startsWith("/compliance");
+  const isAccounting = path.startsWith("/accounting");
 
   let allowed = false;
   if (role === "auditor") {
@@ -403,7 +556,10 @@ export function authorizeBusinessRequest(request: Request, response: Response, n
     if (path === "/expenses" && method === "POST") allowed = true;
     if (/^\/expenses\/[^/]+$/.test(path) && ["PUT", "DELETE"].includes(method)) allowed = true;
   } else if (role === "finance") {
-    allowed = isRead || isExpenses || isBudget || isCurrency || isPayroll && !isOrganization;
+    allowed = isRead || isExpenses || isBudget || isCurrency || isCompliance || isAccounting || isPayroll && !isOrganization;
+    if (/^\/accounting\/general-ledger\/journals\/[^/]+\/(approve|post)$/.test(path) && method === "POST") {
+      allowed = false;
+    }
     if (isOrganization || isEmployee && !isRead) allowed = false;
     if (path.includes("/approve") || path.includes("/reject") || path.endsWith("/decision")) {
       allowed = false;
@@ -412,6 +568,10 @@ export function authorizeBusinessRequest(request: Request, response: Response, n
     allowed = isRead;
     if (path.endsWith("/decision") && method === "POST") allowed = true;
     if (/\/payroll\/periods\/[^/]+\/(approve|reject)$/.test(path) && method === "POST") allowed = true;
+    if (/^\/compliance\/rules\/[^/]+\/approve$/.test(path) && method === "POST") allowed = true;
+    if (/^\/accounting\/general-ledger\/journals\/[^/]+\/(approve|post)$/.test(path) && method === "POST") {
+      allowed = true;
+    }
   }
 
   if (!allowed) {
@@ -529,6 +689,7 @@ export function createAuthRouter(
     const password = isRecord(body) && typeof body.password === "string" && body.password.length <= 128
       ? body.password
       : null;
+    const mfaCode = isRecord(body) && typeof body.mfaCode === "string" ? body.mfaCode.trim() : null;
     if (!email || !password) {
       response.status(400).json({ message: "Provide a valid email address and password" });
       return;
@@ -539,7 +700,7 @@ export function createAuthRouter(
       return;
     }
     const userResult = await database.query(
-      `SELECT id, email, display_name, password_hash
+      `SELECT id, email, display_name, password_hash, mfa_required
        FROM users
        WHERE lower(email) = $1 AND status = 'active'
        LIMIT 1`,
@@ -556,7 +717,7 @@ export function createAuthRouter(
       return;
     }
     await clearLoginLimit(database, email, ip);
-    await issueLoginResponse(database, user, response);
+    await issueLoginResponse(database, tenantDatabase, user, mfaCode, response);
   }));
 
   router.post("/invitations/accept", asyncRoute(async (request, response) => {
@@ -758,6 +919,82 @@ export function createAuthRouter(
     });
   });
 
+  router.get("/mfa/status", ...authOnly, asyncRoute(async (request, response) => {
+    const principal = request.auth!;
+    const result = await database.query(
+      "SELECT status, confirmed_at, created_at FROM user_mfa_totp WHERE user_id = $1",
+      [principal.userId]
+    );
+    const factor = result.rows[0];
+    response.json({
+      required: factor?.status === "enabled",
+      status: factor?.status ?? "not_configured",
+      confirmedAt: factor?.confirmed_at ?? null
+    });
+  }));
+
+  router.post("/mfa/enroll", ...authOnly, asyncRoute(async (request, response) => {
+    const principal = request.auth!;
+    const secret = base32Encode(randomBytes(20));
+    const encrypted = encryptMfaSecret(secret);
+    const result = await database.query(
+      `INSERT INTO user_mfa_totp (
+         id, workspace_id, user_id, secret_ciphertext, secret_iv, secret_auth_tag, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,'pending')
+       ON CONFLICT (workspace_id, user_id)
+       DO UPDATE SET secret_ciphertext = EXCLUDED.secret_ciphertext,
+                     secret_iv = EXCLUDED.secret_iv,
+                     secret_auth_tag = EXCLUDED.secret_auth_tag,
+                     status = 'pending',
+                     confirmed_at = NULL,
+                     updated_at = now()
+       RETURNING id`,
+      [
+        `MFA-${randomUUID()}`, principal.workspaceId, principal.userId,
+        encrypted.ciphertext, encrypted.iv, encrypted.authTag
+      ]
+    );
+    const issuer = encodeURIComponent(process.env.MFA_ISSUER_NAME || "Payday");
+    const account = encodeURIComponent(principal.email);
+    response.status(201).json({
+      id: result.rows[0].id,
+      status: "pending",
+      secret,
+      otpauthUri: `otpauth://totp/${issuer}:${account}?secret=${secret}&issuer=${issuer}&digits=6&period=30`
+    });
+  }));
+
+  router.post("/mfa/confirm", ...authOnly, asyncRoute(async (request, response) => {
+    const principal = request.auth!;
+    const code = isRecord(request.body) && typeof request.body.code === "string"
+      ? request.body.code.trim()
+      : "";
+    const result = await database.query(
+      "SELECT secret_ciphertext, secret_iv, secret_auth_tag FROM user_mfa_totp WHERE user_id = $1 AND status = 'pending'",
+      [principal.userId]
+    );
+    if (!result.rows[0]) throw new Error("No pending MFA enrollment was found");
+    const row = result.rows[0];
+    const secret = decryptMfaSecret(
+      String(row.secret_ciphertext),
+      String(row.secret_iv),
+      String(row.secret_auth_tag)
+    );
+    if (!verifyTotp(secret, code)) {
+      response.status(401).json({ message: "The MFA code is incorrect" });
+      return;
+    }
+    await tenantDatabase.query(
+      "UPDATE user_mfa_totp SET status = 'enabled', confirmed_at = now(), updated_at = now() WHERE user_id = $1",
+      [principal.userId]
+    );
+    await tenantDatabase.query(
+      "UPDATE users SET mfa_required = true, updated_at = now() WHERE id = $1",
+      [principal.userId]
+    );
+    response.json({ required: true, status: "enabled", confirmedAt: new Date().toISOString() });
+  }));
+
   router.post("/logout", ...authOnly, asyncRoute(async (request, response) => {
     const token = readCookie(request, "payday_session");
     if (token) {
@@ -766,6 +1003,15 @@ export function createAuthRouter(
         [tokenHash(token)]
       );
     }
+    const principal = request.auth!;
+    await addAuthAuditEvent(tenantDatabase, {
+      workspaceId: principal.workspaceId,
+      userId: principal.userId,
+      role: principal.role,
+      employeeId: principal.employeeId,
+      entityIds: principal.entityIds,
+      allEntities: principal.allEntities
+    }, "sign_out", "session", principal.userId);
     clearSessionCookie(response);
     response.json({ message: "Signed out" });
   }));

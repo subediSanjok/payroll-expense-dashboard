@@ -695,3 +695,41 @@ tbody tr:hover { background: #fbfcfe; }
   .budget-stats { grid-template-columns: 1fr; }
   .budget-chart-row { grid-template-columns: minmax(95px, 1fr) minmax(75px, 1.4fr) 75px; gap: 8px; }
 }
+.accounting-nav-group { margin-top: 5px; }
+.accounting-nav-toggle { width: 100%; text-align: left; background: transparent; }
+.accounting-nav-toggle > span { flex: 1; }
+.accounting-chevron { transition: transform .16s ease; }
+.accounting-chevron.open { transform: rotate(180deg); }
+.accounting-subnav { display: grid; gap: 2px; max-height: 45vh; overflow-y: auto; margin: 3px 0 7px 14px; padding-left: 8px; border-left: 1px solid #2a3952; }
+.accounting-subnav-link { min-height: 30px; padding: 7px 8px; border-radius: 6px; color: #a9b6cb; font-size: 10px; text-decoration: none; }
+.accounting-subnav-link:hover { color: #fff; background: #1a2a44; }
+.accounting-subnav-link.active { color: #80e3d5; background: #1a3947; }
+.accounting-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 20px 0; }
+.accounting-stats .stat-card { display: grid; gap: 8px; padding: 17px; }
+.accounting-stats .stat-card > span { color: #7a8798; font-size: 10px; }
+.accounting-stats .stat-card > strong { color: #233149; font-size: 24px; }
+.accounting-panel { margin: 17px 0; }
+.accounting-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 13px; padding: 0 19px 18px; }
+.accounting-form label, .accounting-company-selector { display: grid; gap: 6px; color: #647289; font-size: 10px; font-weight: 650; }
+.accounting-form input, .accounting-form select, .accounting-company-selector select { width: 100%; min-width: 0; height: 36px; padding: 0 9px; border: 1px solid #dfe6ee; border-radius: 7px; color: #344258; background: #fff; font-size: 10px; }
+.accounting-button { min-height: 36px; padding: 0 13px; border: 1px solid #198e83; border-radius: 7px; color: #fff; background: #198e83; font-size: 10px; font-weight: 650; }
+.accounting-button:hover { background: #14776f; }
+.accounting-text-button { margin-right: 9px; padding: 4px 0; border: 0; color: #198e83; background: transparent; font-size: 9px; font-weight: 650; }
+.accounting-text-button:hover { text-decoration: underline; }
+.accounting-actions { white-space: nowrap; }
+.accounting-company-selector { min-width: 190px; }
+.accounting-notice { margin: 18px 0; padding: 18px 20px; border: 1px solid #dcece9; border-radius: 11px; background: #f7fbfa; }
+.accounting-notice h3 { margin: 0 0 7px; color: #28374d; font-size: 13px; }
+.accounting-notice p, .accounting-notice li { color: #66748a; font-size: 10px; line-height: 1.6; }
+.accounting-notice p:last-child { margin-bottom: 0; }
+.accounting-empty { margin: 0; padding: 17px 19px; color: #758297; font-size: 10px; line-height: 1.6; }
+@media (max-width: 900px) {
+  .accounting-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .accounting-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .accounting-stats .stat-card { padding: 12px; }
+  .accounting-stats .stat-card > strong { font-size: 20px; }
+  .accounting-form { grid-template-columns: 1fr; padding-right: 13px; padding-left: 13px; }
+  .accounting-panel > .panel-heading { align-items: stretch; flex-direction: column; }
+}

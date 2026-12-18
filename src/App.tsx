@@ -17,6 +17,7 @@ const Expenses = lazy(() => import("./pages/Expenses"));
 const BudgetReports = lazy(() => import("./pages/BudgetReports"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Help = lazy(() => import("./pages/Help"));
+const Accounting = lazy(() => import("./pages/Accounting"));
 
 function Shell() {
   const location = useLocation();
@@ -30,9 +31,21 @@ function Shell() {
     "/expenses": "Expenses",
     "/budgets": "Budgets & reports",
     "/settings": "Settings",
-    "/help": "Help center"
+    "/help": "Help center",
+    "/accounting/overview": "Accounting Overview",
+    "/accounting/tally": "Tally Connection",
+    "/accounting/chart-of-accounts": "Chart of Accounts",
+    "/accounting/general-ledger": "General Ledger",
+    "/accounting/ledger-mapping": "Ledger Mapping",
+    "/accounting/cost-centres": "Cost Centres",
+    "/accounting/payroll-vouchers": "Payroll Vouchers",
+    "/accounting/expense-vouchers": "Expense Vouchers",
+    "/accounting/synchronization-queue": "Synchronization Queue",
+    "/accounting/reconciliation": "Reconciliation",
+    "/accounting/sync-history": "Sync History",
+    "/accounting/settings": "Accounting Settings"
   };
-  const title = titles[location.pathname] ?? "Overview";
+  const title = titles[location.pathname] ?? (location.pathname.startsWith("/accounting/") ? "Accounting" : "Overview");
 
   useEffect(() => {
     if (location.pathname === "/settings" || location.pathname === "/help") {
@@ -56,7 +69,8 @@ function Shell() {
   const canView = session.role === "employee"
     ? ["/expenses", "/employees", "/help"].includes(location.pathname)
     : session.role === "approver"
-      ? ["/", "/expenses", "/payroll", "/budgets", "/help"].includes(location.pathname)
+      ? ["/", "/expenses", "/payroll", "/budgets", "/help"].includes(location.pathname) ||
+        location.pathname.startsWith("/accounting/")
       : true;
 
   return (
@@ -76,6 +90,7 @@ function Shell() {
             <Route path="/budgets" element={<BudgetReports />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/help" element={<Help />} />
+            <Route path="/accounting/*" element={<Accounting />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes> : <section className="page-content"><p className="notice-error" role="alert">Your workspace role does not grant access to this page.</p></section>}
         </Suspense>

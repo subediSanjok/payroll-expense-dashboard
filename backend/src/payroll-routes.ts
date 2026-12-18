@@ -1,14 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Router, type Request, type RequestHandler, type Response } from "express";
 import type { Pool, PoolClient } from "pg";
+import { Decimal } from "decimal.js";
 import { isSupportedCurrencyCode } from "./currency-utils.js";
 import {
   calculatePayroll,
+  calculatePayrollAdjustment,
+  calculateFinalSettlement,
   PayrollConfigurationError,
   type CompensationInput,
   type MoneyValue,
   type PayrollFrequency
 } from "./payroll-domain.js";
+import { approvedNepalRulesAt, type StatutoryRuleKey, type StatutoryRuleStatus } from "./compliance-domain.js";
 
 type PayrollDatabase = Pick<Pool, "query" | "connect">;
 type QueryExecutor = Pick<PoolClient, "query">;
@@ -16,6 +20,11 @@ type QueryExecutor = Pick<PoolClient, "query">;
 const frequencies = ["monthly", "semi_monthly", "biweekly", "weekly", "custom"] as const;
 const componentTypes = ["earning", "deduction", "employer_contribution"] as const;
 const calculationMethods = ["fixed", "percentage"] as const;
+const taxTreatments = ["taxable", "non_taxable", "exempt", "statutory_employee", "statutory_employer"] as const;
+const payrollCategories = [
+  "base_salary", "allowance", "overtime", "bonus", "deduction",
+  "employer_contribution", "adjustment", "final_settlement"
+] as const;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -98,7 +107,9 @@ function normalizeCompensation(row: Record<string, unknown>) {
     sourceVerifiedOn: row.source_verified_on == null ? null : dateText(row.source_verified_on),
     reviewedBy: row.reviewed_by,
     reviewedAt: row.reviewed_at,
-    status: row.status
+    status: row.status,
+    taxTreatment: row.tax_treatment ?? "taxable",
+    payrollCategory: row.payroll_category ?? "base_salary"
   };
 }
 
@@ -121,6 +132,8 @@ function readCompensation(value: unknown) {
   const jurisdictionCode = text(value.jurisdictionCode)?.toUpperCase() ?? null;
   const sourceUrl = text(value.sourceUrl);
   const sourceVerifiedOn = value.sourceVerifiedOn == null || value.sourceVerifiedOn === "" ? null : value.sourceVerifiedOn;
+  const taxTreatment = value.taxTreatment == null ? "taxable" : value.taxTreatment;
+  const payrollCategory = value.payrollCategory == null ? "base_salary" : value.payrollCategory;
 
   if (
     !code || !/^[A-Z0-9_]{2,40}$/.test(code) || !name ||
@@ -136,7 +149,9 @@ function readCompensation(value: unknown) {
     (effectiveTo !== null && !validDate(effectiveTo)) ||
     (effectiveTo !== null && effectiveTo < effectiveFrom) ||
     (jurisdictionCode !== null && !/^[A-Z]{2}$/.test(jurisdictionCode)) ||
-    (sourceVerifiedOn !== null && !validDate(sourceVerifiedOn))
+    (sourceVerifiedOn !== null && !validDate(sourceVerifiedOn)) ||
+    !taxTreatments.includes(taxTreatment as typeof taxTreatments[number]) ||
+    !payrollCategories.includes(payrollCategory as typeof payrollCategories[number])
   ) return null;
 
   if (sourceUrl) {
@@ -163,7 +178,9 @@ function readCompensation(value: unknown) {
     isStatutory,
     jurisdictionCode,
     sourceUrl,
-    sourceVerifiedOn
+    sourceVerifiedOn,
+    taxTreatment,
+    payrollCategory
   };
 }
 
@@ -245,6 +262,10 @@ async function readPeriodDetail(database: QueryExecutor, periodId: string) {
       totalDeductions: String(row.total_deductions),
       employerContributions: String(row.employer_contributions),
       netAmount: String(row.net_amount),
+      taxableEarnings: String(row.taxable_earnings ?? row.gross_earnings),
+      nonTaxableEarnings: String(row.non_taxable_earnings ?? "0"),
+      overtimeEarnings: String(row.overtime_earnings ?? "0"),
+      bonusEarnings: String(row.bonus_earnings ?? "0"),
       components: components.rows.map((component: Record<string, unknown>) => ({
         id: component.id,
         code: component.code,
@@ -289,7 +310,9 @@ function normalizeCompensationRow(row: Record<string, unknown>): CompensationInp
     sourceUrl: row.source_url == null ? null : String(row.source_url),
     sourceVerifiedOn: row.source_verified_on == null ? null : dateText(row.source_verified_on),
     reviewedBy: row.reviewed_by == null ? null : String(row.reviewed_by),
-    status: row.status as CompensationInput["status"]
+    status: row.status as CompensationInput["status"],
+    taxTreatment: (row.tax_treatment ?? "taxable") as CompensationInput["taxTreatment"],
+    payrollCategory: (row.payroll_category ?? "base_salary") as CompensationInput["payrollCategory"]
   };
 }
 
@@ -324,14 +347,16 @@ export function createPayrollRouter(database: PayrollDatabase) {
       `INSERT INTO employee_compensation_components (
          id, employee_id, code, name, component_type, calculation_method, amount,
          percentage_basis, currency_code, frequency, effective_from, effective_to,
-         is_statutory, jurisdiction_code, source_url, source_verified_on, status
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+           is_statutory, jurisdiction_code, source_url, source_verified_on, status,
+           tax_treatment, payroll_category
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
        RETURNING *`,
       [
         id("COMP"), employeeId, component.code, component.name, component.componentType,
         component.calculationMethod, component.amount, component.percentageBasis, component.currencyCode,
         component.frequency, component.effectiveFrom, component.effectiveTo, component.isStatutory,
-        component.jurisdictionCode, component.sourceUrl, component.sourceVerifiedOn, status
+        component.jurisdictionCode, component.sourceUrl, component.sourceVerifiedOn, status,
+        component.taxTreatment, component.payrollCategory
       ]
     );
     response.status(201).json(normalizeCompensation(result.rows[0]));
@@ -349,14 +374,15 @@ export function createPayrollRouter(database: PayrollDatabase) {
        SET code = $1, name = $2, component_type = $3, calculation_method = $4, amount = $5,
            percentage_basis = $6, currency_code = $7, frequency = $8, effective_from = $9,
            effective_to = $10, is_statutory = $11, jurisdiction_code = $12, source_url = $13,
-           source_verified_on = $14, status = $15, reviewed_by = NULL, reviewed_at = NULL
-       WHERE id = $16 RETURNING *`,
+           source_verified_on = $14, status = $15, reviewed_by = NULL, reviewed_at = NULL,
+           tax_treatment = $16, payroll_category = $17
+       WHERE id = $18 RETURNING *`,
       [
         component.code, component.name, component.componentType, component.calculationMethod,
         component.amount, component.percentageBasis, component.currencyCode, component.frequency,
         component.effectiveFrom, component.effectiveTo, component.isStatutory, component.jurisdictionCode,
         component.sourceUrl, component.sourceVerifiedOn, component.isStatutory ? "draft" : "reviewed",
-        componentId
+        component.taxTreatment, component.payrollCategory, componentId
       ]
     );
     response.json(normalizeCompensation(result.rows[0]));
@@ -434,6 +460,355 @@ export function createPayrollRouter(database: PayrollDatabase) {
     response.json(await readPeriodDetail(database, getRouteId(request)));
   }));
 
+  router.post("/payroll/periods/:id/prepare-batch", asyncRoute(async (request, response) => {
+    if (!request.auth || !["owner", "admin", "finance"].includes(request.auth.role)) {
+      throw new HttpError(403, "Payroll preparation permission required");
+    }
+    const actor = request.auth;
+    const periodId = getRouteId(request);
+    const batch = await transaction(database, async client => {
+      const period = await client.query(
+        `SELECT p.id, p.status, p.legal_entity_id, le.currency_code
+         FROM payroll_periods p
+         JOIN legal_entities le ON le.id = p.legal_entity_id
+         WHERE p.id = $1 FOR UPDATE OF p`,
+        [periodId]
+      );
+      if (!period.rowCount) throw new HttpError(404, "Payroll period not found");
+      if (period.rows[0].status !== "approved") throw new HttpError(409, "Only approved payroll periods can be prepared for payment");
+      const items = await client.query(
+        "SELECT id, employee_id, net_amount FROM payroll_items WHERE payroll_period_id = $1 ORDER BY employee_name",
+        [periodId]
+      );
+      if (!items.rowCount) throw new HttpError(409, "No payroll items exist for this period");
+      let total = new Decimal(0);
+      const canonicalItems = items.rows.map(row => {
+        total = total.plus(new Decimal(String(row.net_amount)));
+        return `${row.id}:${row.employee_id ?? ""}:${String(row.net_amount)}`;
+      }).join("|");
+      const contentHash = createHash("sha256").update(`${periodId}|${canonicalItems}`).digest("hex");
+      const existing = await client.query(
+        "SELECT id, status FROM payroll_batches WHERE payroll_period_id = $1",
+        [periodId]
+      );
+      if (existing.rowCount) throw new HttpError(409, "A payroll batch already exists for this period");
+      const result = await client.query(
+        `INSERT INTO payroll_batches (
+           id, payroll_period_id, legal_entity_id, status, content_hash,
+           total_amount, currency_code, prepared_by_user_id, prepared_at
+         ) VALUES ($1,$2,$3,'prepared',$4,$5,$6,$7,now())
+         RETURNING *`,
+        [
+          id("PBATCH"), periodId, period.rows[0].legal_entity_id, contentHash,
+          total.toFixed(4), String(period.rows[0].currency_code).trim(), actor.userId
+        ]
+      );
+      await client.query(
+        `INSERT INTO payroll_batch_status_history (
+           id, payroll_batch_id, from_status, to_status, actor_user_id, comment
+         ) VALUES ($1,$2,'draft','prepared',$3,'Payroll batch prepared')`,
+        [id("PBH"), result.rows[0].id, actor.userId]
+      );
+      return result.rows[0];
+    });
+    response.status(201).json(batch);
+  }));
+
+  router.post("/payroll/batches/:id/lock", asyncRoute(async (request, response) => {
+    if (!request.auth || !["owner", "admin", "finance"].includes(request.auth.role)) {
+      throw new HttpError(403, "Payroll batch lock permission required");
+    }
+    const actor = request.auth;
+    const batch = await transaction(database, async client => {
+      const current = await client.query(
+        "SELECT * FROM payroll_batches WHERE id = $1 FOR UPDATE",
+        [getRouteId(request)]
+      );
+      if (!current.rowCount) throw new HttpError(404, "Payroll batch not found");
+      if (current.rows[0].status !== "prepared") throw new HttpError(409, "Only prepared batches can be locked");
+      const result = await client.query(
+        "UPDATE payroll_batches SET status = 'locked', locked_at = now(), updated_at = now() WHERE id = $1 RETURNING *",
+        [getRouteId(request)]
+      );
+      await client.query(
+        `INSERT INTO payroll_batch_status_history (
+           id, payroll_batch_id, from_status, to_status, actor_user_id, comment
+         ) VALUES ($1,$2,'prepared','locked',$3,'Payroll batch locked')`,
+        [id("PBH"), getRouteId(request), actor.userId]
+      );
+      return result.rows[0];
+    });
+    response.json(batch);
+  }));
+
+  router.post("/payroll/batches/:id/submit", asyncRoute(async (request, response) => {
+    if (!request.auth || !["owner", "admin", "finance"].includes(request.auth.role)) {
+      throw new HttpError(403, "Payroll batch submission permission required");
+    }
+    const actor = request.auth;
+    const batch = await transaction(database, async client => {
+      const current = await client.query(
+        "SELECT * FROM payroll_batches WHERE id = $1 FOR UPDATE",
+        [getRouteId(request)]
+      );
+      if (!current.rowCount) throw new HttpError(404, "Payroll batch not found");
+      if (current.rows[0].status !== "locked") throw new HttpError(409, "Only locked batches can be submitted");
+      const result = await client.query(
+        `UPDATE payroll_batches
+         SET status = 'pending_approval', submitted_by_user_id = $1, submitted_at = now(), updated_at = now()
+         WHERE id = $2 RETURNING *`,
+        [actor.userId, getRouteId(request)]
+      );
+      await client.query(
+        `INSERT INTO payroll_batch_status_history (
+           id, payroll_batch_id, from_status, to_status, actor_user_id, comment
+         ) VALUES ($1,$2,'locked','pending_approval',$3,'Payroll batch submitted for approval')`,
+        [id("PBH"), getRouteId(request), actor.userId]
+      );
+      return result.rows[0];
+    });
+    response.json(batch);
+  }));
+
+  router.post("/payroll/batches/:id/approve", asyncRoute(async (request, response) => {
+    if (!request.auth || !["owner", "admin", "approver"].includes(request.auth.role)) {
+      throw new HttpError(403, "Independent payroll batch approval permission required");
+    }
+    const actor = request.auth;
+    const batch = await transaction(database, async client => {
+      const current = await client.query(
+        "SELECT * FROM payroll_batches WHERE id = $1 FOR UPDATE",
+        [getRouteId(request)]
+      );
+      if (!current.rowCount) throw new HttpError(404, "Payroll batch not found");
+      if (current.rows[0].status !== "pending_approval") throw new HttpError(409, "Only pending batches can be approved");
+      if (current.rows[0].prepared_by_user_id === actor.userId ||
+        current.rows[0].submitted_by_user_id === actor.userId) {
+        throw new HttpError(403, "Payroll preparers and submitters cannot approve their own batch");
+      }
+      const result = await client.query(
+        `UPDATE payroll_batches
+         SET status = 'approved', approver_user_id = $1, approved_at = now(), updated_at = now()
+         WHERE id = $2 RETURNING *`,
+        [actor.userId, getRouteId(request)]
+      );
+      await client.query(
+        `INSERT INTO payroll_batch_status_history (
+           id, payroll_batch_id, from_status, to_status, actor_user_id, comment
+         ) VALUES ($1,$2,'pending_approval','approved',$3,$4)`,
+        [id("PBH"), getRouteId(request), actor.userId, text(request.body?.comment) ?? null]
+      );
+      return result.rows[0];
+    });
+    response.json(batch);
+  }));
+
+  router.post("/payroll/batches/:id/reject", asyncRoute(async (request, response) => {
+    if (!request.auth || !["owner", "admin", "approver"].includes(request.auth.role)) {
+      throw new HttpError(403, "Independent payroll batch rejection permission required");
+    }
+    const actor = request.auth;
+    const reason = isRecord(request.body) ? text(request.body.reason) : null;
+    if (!reason) throw new HttpError(400, "A rejection reason is required");
+    const batch = await transaction(database, async client => {
+      const current = await client.query(
+        "SELECT * FROM payroll_batches WHERE id = $1 FOR UPDATE",
+        [getRouteId(request)]
+      );
+      if (!current.rowCount) throw new HttpError(404, "Payroll batch not found");
+      if (current.rows[0].status !== "pending_approval") throw new HttpError(409, "Only pending batches can be rejected");
+      if (current.rows[0].prepared_by_user_id === actor.userId ||
+        current.rows[0].submitted_by_user_id === actor.userId) {
+        throw new HttpError(403, "Payroll preparers and submitters cannot reject their own batch");
+      }
+      const result = await client.query(
+        `UPDATE payroll_batches
+         SET status = 'rejected', approver_user_id = $1, rejected_at = now(),
+             rejection_reason = $2, updated_at = now()
+         WHERE id = $3 RETURNING *`,
+        [actor.userId, reason, getRouteId(request)]
+      );
+      await client.query(
+        `INSERT INTO payroll_batch_status_history (
+           id, payroll_batch_id, from_status, to_status, actor_user_id, comment
+         ) VALUES ($1,$2,'pending_approval','rejected',$3,$4)`,
+        [id("PBH"), getRouteId(request), actor.userId, reason]
+      );
+      return result.rows[0];
+    });
+    response.json(batch);
+  }));
+
+  router.post("/payroll/batches/:id/payment-ledger", asyncRoute(async (request, response) => {
+    if (!request.auth || !["owner", "admin", "finance"].includes(request.auth.role)) {
+      throw new HttpError(403, "Payment ledger creation permission required");
+    }
+    const actor = request.auth;
+    const ledger = await transaction(database, async client => {
+      const batch = await client.query(
+        "SELECT * FROM payroll_batches WHERE id = $1 FOR UPDATE",
+        [getRouteId(request)]
+      );
+      if (!batch.rowCount) throw new HttpError(404, "Payroll batch not found");
+      if (batch.rows[0].status !== "approved") throw new HttpError(409, "Only approved batches can create a payment ledger");
+      const items = await client.query(
+        "SELECT id, employee_id, net_amount, currency_code FROM payroll_items WHERE payroll_period_id = $1",
+        [batch.rows[0].payroll_period_id]
+      );
+      const created: Record<string, unknown>[] = [];
+      for (const item of items.rows as Record<string, unknown>[]) {
+        const employeeId = item.employee_id == null ? null : String(item.employee_id);
+        if (!employeeId) throw new HttpError(409, "Every payment ledger item requires an employee");
+        const bank = await client.query(
+          "SELECT id, verification_status FROM employee_bank_accounts WHERE employee_id = $1 AND verification_status = 'verified' ORDER BY created_at DESC LIMIT 1",
+          [employeeId]
+        );
+        if (!bank.rowCount) throw new HttpError(409, `Verified bank details are required for employee ${employeeId}`);
+        const amount = String(item.net_amount);
+        const currency = String(item.currency_code).trim();
+        const fingerprint = createHash("sha256")
+          .update(`${batch.rows[0].id}|${item.id}|${employeeId}|${amount}|${currency}`)
+          .digest("hex");
+        const duplicate = await client.query(
+          "SELECT id FROM payroll_payment_ledger WHERE duplicate_fingerprint = $1",
+          [fingerprint]
+        );
+        if (duplicate.rowCount) throw new HttpError(409, "Duplicate payroll payment prevented");
+        const result = await client.query(
+          `INSERT INTO payroll_payment_ledger (
+             id, payroll_batch_id, payroll_item_id, employee_id, bank_account_id,
+             amount, currency_code, duplicate_fingerprint, status
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'created')
+           RETURNING *`,
+          [
+            id("PAY"), getRouteId(request), item.id, employeeId, bank.rows[0].id,
+            amount, currency, fingerprint
+          ]
+        );
+        await client.query(
+          `INSERT INTO payroll_payment_status_history (
+             id, payment_ledger_id, from_status, to_status, actor_user_id
+           ) VALUES ($1,$2,NULL,'created',$3)`,
+          [id("PAYH"), result.rows[0].id, actor.userId]
+        );
+        created.push(result.rows[0]);
+      }
+      return created;
+    });
+    response.status(201).json(ledger);
+  }));
+
+  router.post("/payroll/periods/:id/adjustments", asyncRoute(async (request, response) => {
+    if (!isRecord(request.body)) throw new HttpError(400, "Invalid payroll adjustment");
+    const periodId = getRouteId(request);
+    const employeeId = text(request.body.employeeId);
+    const code = text(request.body.code)?.toUpperCase();
+    const name = text(request.body.name);
+    const adjustmentType = request.body.adjustmentType;
+    const amount = typeof request.body.amount === "number" || typeof request.body.amount === "string"
+      ? String(request.body.amount) : "";
+    const reason = text(request.body.reason);
+    const effectiveDate = request.body.effectiveDate;
+    if (!employeeId || !code || !/^[A-Z0-9_]{2,80}$/.test(code) || !name ||
+      !["earning", "deduction"].includes(String(adjustmentType)) ||
+      !/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(amount) ||
+      !reason || !validDate(effectiveDate)) {
+      throw new HttpError(400, "Provide employee, code, name, adjustment type, decimal amount, reason, and effective date");
+    }
+    const adjustment = await transaction(database, async client => {
+      const period = await client.query(
+        "SELECT id, legal_entity_id, status FROM payroll_periods WHERE id = $1 FOR UPDATE",
+        [periodId]
+      );
+      if (!period.rowCount) throw new HttpError(404, "Payroll period not found");
+      if (period.rows[0].status !== "draft") throw new HttpError(409, "Approved or submitted payroll periods cannot be adjusted");
+      const employee = await client.query(
+        "SELECT id, legal_entity_id FROM employees WHERE id = $1",
+        [employeeId]
+      );
+      if (!employee.rowCount || employee.rows[0].legal_entity_id !== period.rows[0].legal_entity_id) {
+        throw new HttpError(400, "Employee does not belong to the payroll period legal entity");
+      }
+      if (!request.auth) throw new HttpError(401, "Authentication required");
+      const result = await client.query(
+        `INSERT INTO payroll_adjustments (
+           id, payroll_period_id, employee_id, legal_entity_id, code, name,
+           adjustment_type, amount, reason, effective_date, created_by_user_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         RETURNING *`,
+        [
+          id("ADJ"), periodId, employeeId, period.rows[0].legal_entity_id,
+          code, name, adjustmentType, amount, reason, effectiveDate, request.auth.userId
+        ]
+      );
+      return result.rows[0];
+    });
+    response.status(201).json(adjustment);
+  }));
+
+  router.post("/payroll/periods/:id/final-settlements", asyncRoute(async (request, response) => {
+    if (!isRecord(request.body)) throw new HttpError(400, "Invalid final settlement");
+    const periodId = getRouteId(request);
+    const employeeId = text(request.body.employeeId);
+    const separationDate = request.body.separationDate;
+    const reason = text(request.body.reason);
+    const decimalFields = [
+      "unusedLeaveAmount", "noticePayAmount", "gratuityAmount",
+      "providentFundAmount", "deductionsAmount"
+    ] as const;
+    const values: Record<string, string> = {};
+    for (const field of decimalFields) {
+      const value = typeof request.body[field] === "number" || typeof request.body[field] === "string"
+        ? String(request.body[field]) : "";
+      if (!/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(value)) {
+        throw new HttpError(400, "Settlement amounts must be non-negative decimal values");
+      }
+      values[field] = value;
+    }
+    if (!employeeId || !reason || !validDate(separationDate)) {
+      throw new HttpError(400, "Provide employee, separation date, and reason");
+    }
+    const settlement = await transaction(database, async client => {
+      const period = await client.query(
+        "SELECT id, legal_entity_id, currency_code, status FROM payroll_periods p JOIN legal_entities le ON le.id = p.legal_entity_id WHERE p.id = $1 FOR UPDATE OF p",
+        [periodId]
+      );
+      if (!period.rowCount) throw new HttpError(404, "Payroll period not found");
+      if (period.rows[0].status !== "draft") throw new HttpError(409, "Approved or submitted payroll periods cannot add settlements");
+      const employee = await client.query(
+        "SELECT id, legal_entity_id FROM employees WHERE id = $1",
+        [employeeId]
+      );
+      if (!employee.rowCount || employee.rows[0].legal_entity_id !== period.rows[0].legal_entity_id) {
+        throw new HttpError(400, "Employee does not belong to the payroll period legal entity");
+      }
+      if (!request.auth) throw new HttpError(401, "Authentication required");
+      const calculated = calculateFinalSettlement({
+        unusedLeaveAmount: values.unusedLeaveAmount!,
+        noticePayAmount: values.noticePayAmount!,
+        gratuityAmount: values.gratuityAmount!,
+        providentFundAmount: values.providentFundAmount!,
+        deductionsAmount: values.deductionsAmount!
+      }, String(period.rows[0].currency_code).trim());
+      const result = await client.query(
+        `INSERT INTO payroll_final_settlements (
+           id, payroll_period_id, employee_id, legal_entity_id, separation_date, reason,
+           unused_leave_amount, notice_pay_amount, gratuity_amount, provident_fund_amount,
+           deductions_amount, net_settlement_amount, created_by_user_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         RETURNING *`,
+        [
+          id("SETTLE"), periodId, employeeId, period.rows[0].legal_entity_id,
+          separationDate, reason, values.unusedLeaveAmount, values.noticePayAmount,
+          values.gratuityAmount, values.providentFundAmount, values.deductionsAmount,
+          calculated.net, request.auth.userId
+        ]
+      );
+      return result.rows[0];
+    });
+    response.status(201).json(settlement);
+  }));
+
   router.post("/payroll/periods/:id/calculate", asyncRoute(async (request, response) => {
     const periodId = getRouteId(request);
     try {
@@ -448,6 +823,23 @@ export function createPayrollRouter(database: PayrollDatabase) {
         if (!periodResult.rows[0]) throw new HttpError(404, "Payroll period not found");
         const period = normalizePeriod(periodResult.rows[0]);
         if (period.status !== "draft") throw new HttpError(409, "Only draft payroll periods can be recalculated");
+        if (period.countryCode === "NP") {
+          const ruleResult = await client.query(
+            `SELECT rule_key, status FROM statutory_rule_versions
+             WHERE legal_entity_id = $1
+               AND effective_from <= $2::date
+               AND (effective_to IS NULL OR effective_to >= $2::date)
+               AND status = 'approved'`,
+            [period.legalEntityId, period.startDate]
+          );
+          const approvedRules = ruleResult.rows.map(row => ({
+            ruleKey: row.rule_key as StatutoryRuleKey,
+            status: row.status as StatutoryRuleStatus
+          }));
+          if (!approvedNepalRulesAt(approvedRules)) {
+            throw new HttpError(409, "Nepal payroll calculation is blocked until all required statutory rules are independently approved and effective.");
+          }
+        }
         const employeesResult = await client.query(
           `SELECT e.id AS employee_id, e.name AS employee_name, e.salary,
                   COALESCE(e.country_code, le.country_code) AS employee_country_code,
@@ -457,7 +849,8 @@ export function createPayrollRouter(database: PayrollDatabase) {
                   c.percentage_basis, c.currency_code AS component_currency,
                   c.frequency AS component_frequency, c.effective_from, c.effective_to,
                   c.is_statutory, c.jurisdiction_code, c.source_url, c.source_verified_on,
-                  c.reviewed_by, c.status AS component_status
+                  c.reviewed_by, c.status AS component_status,
+                  c.tax_treatment, c.payroll_category
            FROM employees e
            JOIN legal_entities le ON le.id = e.legal_entity_id
            LEFT JOIN employee_compensation_components c
@@ -510,7 +903,9 @@ export function createPayrollRouter(database: PayrollDatabase) {
               source_url: row.source_url,
               source_verified_on: row.source_verified_on,
               reviewed_by: row.reviewed_by,
-              status: row.component_status
+              status: row.component_status,
+              tax_treatment: row.tax_treatment,
+              payroll_category: row.payroll_category
             }));
           }
         }
@@ -524,16 +919,64 @@ export function createPayrollRouter(database: PayrollDatabase) {
             employee.currencyCode,
             { startDate: period.startDate, endDate: period.endDate, frequency: period.frequency as PayrollFrequency }
           );
+          const adjustmentResult = await client.query(
+            `SELECT adjustment_type, amount FROM payroll_adjustments
+             WHERE payroll_period_id = $1 AND employee_id = $2 AND status = 'approved'`,
+            [periodId, employeeId]
+          );
+          const adjustment = calculatePayrollAdjustment(
+            adjustmentResult.rows.map(row => ({
+              adjustmentType: row.adjustment_type as "earning" | "deduction",
+              amount: String(row.amount)
+            })),
+            employee.currencyCode
+          );
+          const settlementResult = await client.query(
+            `SELECT unused_leave_amount, notice_pay_amount, gratuity_amount,
+                    provident_fund_amount, deductions_amount
+             FROM payroll_final_settlements
+             WHERE payroll_period_id = $1 AND employee_id = $2 AND status = 'approved'`,
+            [periodId, employeeId]
+          );
+          let settlementGross = "0";
+          let settlementDeductions = "0";
+          if (settlementResult.rows[0]) {
+            const row = settlementResult.rows[0];
+            const settlement = calculateFinalSettlement({
+              unusedLeaveAmount: String(row.unused_leave_amount),
+              noticePayAmount: String(row.notice_pay_amount),
+              gratuityAmount: String(row.gratuity_amount),
+              providentFundAmount: String(row.provident_fund_amount),
+              deductionsAmount: String(row.deductions_amount)
+            }, employee.currencyCode);
+            settlementGross = settlement.gross;
+            settlementDeductions = settlement.deductions;
+          }
+          Decimal.set({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
+          const grossWithAdjustments = new Decimal(calculation.grossEarnings)
+            .plus(adjustment.earnings).plus(settlementGross);
+          const deductionsWithAdjustments = new Decimal(calculation.totalDeductions)
+            .plus(adjustment.deductions).plus(settlementDeductions);
+          const netWithAdjustments = grossWithAdjustments.minus(deductionsWithAdjustments);
+          if (netWithAdjustments.isNegative()) {
+            throw new HttpError(409, "Payroll adjustments and settlement deductions exceed gross earnings");
+          }
           const itemResult = await client.query(
             `INSERT INTO payroll_items (
                id, payroll_period_id, employee_id, employee_name, country_code, currency_code,
-               gross_earnings, total_deductions, employer_contributions, net_amount
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               gross_earnings, total_deductions, employer_contributions, net_amount,
+               taxable_earnings, non_taxable_earnings, overtime_earnings, bonus_earnings,
+               adjustment_amount, final_settlement_amount
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
              RETURNING id`,
             [
               id("ITEM"), periodId, employeeId, employee.name, employee.countryCode,
-              employee.currencyCode, calculation.grossEarnings, calculation.totalDeductions,
-              calculation.employerContributions, calculation.netAmount
+              employee.currencyCode, grossWithAdjustments.toFixed(2),
+              deductionsWithAdjustments.toFixed(2), calculation.employerContributions,
+              netWithAdjustments.toFixed(2),
+              calculation.taxableEarnings, calculation.nonTaxableEarnings,
+              calculation.overtimeEarnings, calculation.bonusEarnings,
+              adjustment.net, settlementGross
             ]
           );
           const itemId = String(itemResult.rows[0].id);

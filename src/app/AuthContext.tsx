@@ -5,7 +5,7 @@ type AuthContextValue = {
   session: AuthSession | null;
   loading: boolean;
   error: string | null;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (email: string, password: string, mfaCode?: string) => Promise<void>;
   bootstrap: (input: { displayName: string; email: string; password: string; setupToken: string; workspaceName: string }) => Promise<void>;
   acceptInvitation: (input: { token: string; password: string; displayName?: string }) => Promise<void>;
   resetPassword: (token: string, password: string) => Promise<void>;
@@ -55,10 +55,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
   }, []);
 
-  const signIn = useCallback(async (email: string, password: string) => {
+  const signIn = useCallback(async (email: string, password: string, mfaCode?: string) => {
     setError(null);
     try {
-      const response = await api.login(email, password);
+      const response = await api.login(email, password, mfaCode);
       await establishSession(response);
     } catch (reason) {
       setError(messageFrom(reason));
