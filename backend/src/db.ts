@@ -8,10 +8,16 @@ dotenv.config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
 
 const { Pool } = pg;
 
-if (!process.env.DATABASE_URL && !process.env.PGPASSWORD) {
-  throw new Error(
-    "PostgreSQL password is missing. Copy backend/.env.example to backend/.env and set PGPASSWORD."
-  );
+function assertDatabaseCredentials() {
+  if (!process.env.DATABASE_URL && !process.env.PGPASSWORD) {
+    throw new Error(
+      "PostgreSQL password is missing. Copy backend/.env.example to backend/.env and set PGPASSWORD."
+    );
+  }
+}
+
+if (!process.env.VERCEL) {
+  assertDatabaseCredentials();
 }
 
 export const pool = new Pool(
@@ -27,6 +33,7 @@ export const pool = new Pool(
 );
 
 export async function initializeDatabase() {
+  assertDatabaseCredentials();
   const role = await pool.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
     `SELECT rolsuper, rolbypassrls
      FROM pg_roles

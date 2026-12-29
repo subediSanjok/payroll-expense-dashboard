@@ -254,10 +254,21 @@ function securityHeaders(_request: Request, response: Response, next: NextFuncti
   next();
 }
 
+function resolveRequestOrigin(request: Request): string | null {
+  const trustProxy = Boolean(request.app?.get("trust proxy"));
+  const forwardedHost = trustProxy ? request.get("x-forwarded-host")?.split(",")[0]?.trim() : undefined;
+  const host = forwardedHost || request.get("host");
+  if (!host) return null;
+  const forwardedProto = trustProxy ? request.get("x-forwarded-proto")?.split(",")[0]?.trim() : undefined;
+  const protocol = forwardedProto || request.protocol || "http";
+  return `${protocol}://${host}`;
+}
+
 function verifyRequestOrigin(request: Request, allowedOrigins: Set<string>) {
   if (safeMethods.has(request.method)) return true;
   const origin = request.get("origin");
-  return !origin || allowedOrigins.has(origin);
+  if (!origin || allowedOrigins.has(origin)) return true;
+  return origin === resolveRequestOrigin(request);
 }
 
 async function getMemberships(database: AuthDatabase, userId: string) {
@@ -585,7 +596,7 @@ export function createAuthRouter(
   database: AuthDatabase,
   tenantDatabase: QueryDatabase,
   allowedOrigins: Set<string>,
-  frontendUrl: string
+  frontendUrl: string | null = null
 ) {
   const router = Router();
   router.use(securityHeaders);
@@ -1201,7 +1212,8 @@ export function createAuthRouter(
     } finally {
       client.release();
     }
-    const inviteUrl = new URL("/", frontendUrl);
+    const baseFrontendUrl = frontendUrl || resolveRequestOrigin(request) || "http://localhost:5173";
+    const inviteUrl = new URL("/", baseFrontendUrl);
     inviteUrl.searchParams.set("invite", token);
     response.status(201).json({
       id: invitationId,
@@ -1226,7 +1238,8 @@ export function createAuthRouter(
       return;
     }
     const token = randomToken();
-    const resetUrl = new URL("/", frontendUrl);
+    const baseFrontendUrl = frontendUrl || resolveRequestOrigin(request) || "http://localhost:5173";
+    const resetUrl = new URL("/", baseFrontendUrl);
     resetUrl.searchParams.set("reset", token);
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
     await tenantDatabase.query(

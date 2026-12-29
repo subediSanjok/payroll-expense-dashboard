@@ -48,7 +48,7 @@ export type WorkspaceMember = {
 };
 
 const configuredApiUrl = typeof __API_URL__ === "undefined" ? "" : __API_URL__;
-const API_URL = (configuredApiUrl || "http://localhost:3001").replace(/\/$/, "");
+const API_URL = configuredApiUrl.replace(/\/$/, "");
 let activeCsrfToken: string | null = null;
 let activeWorkspaceId: string | null = (() => {
   try {

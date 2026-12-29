@@ -27,11 +27,42 @@ const port = Number(process.env.PORT ?? 3001);
 type ApiDatabase = Pick<Pool, "query" | "connect">;
 type AppOptions = {
   authenticationMiddleware?: RequestHandler;
+  ensureReady?: () => Promise<void>;
 };
-const configuredOrigins = process.env.CORS_ORIGIN?.split(",").map(origin => origin.trim()).filter(Boolean);
-const corsOrigins = configuredOrigins?.length
-  ? configuredOrigins
-  : ["http://localhost:5173", "http://127.0.0.1:5173"];
+
+function normalizeOrigin(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(candidate).origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveAllowedOrigins(): string[] {
+  const configuredOrigins = process.env.CORS_ORIGIN?.split(",").map(origin => origin.trim()).filter(Boolean);
+  const origins = new Set<string>(
+    configuredOrigins?.length
+      ? configuredOrigins
+      : ["http://localhost:5173", "http://127.0.0.1:5173"]
+  );
+  if (process.env.FRONTEND_URL) {
+    const origin = normalizeOrigin(process.env.FRONTEND_URL);
+    if (origin) origins.add(origin);
+  }
+  for (const host of [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+  ]) {
+    if (!host) continue;
+    const origin = normalizeOrigin(host);
+    if (origin) origins.add(origin);
+  }
+  return Array.from(origins);
+}
 
 function apiSecurityHeaders(_request: Request, response: Response, next: NextFunction) {
   response.setHeader("Cache-Control", "no-store");
@@ -48,16 +79,29 @@ function apiSecurityHeaders(_request: Request, response: Response, next: NextFun
 
 export function createApp(baseDatabase: ApiDatabase = pool, options: AppOptions = {}) {
   const app = express();
+  if (process.env.VERCEL || process.env.TRUST_PROXY === "true") {
+    app.set("trust proxy", 1);
+  }
+  const corsOrigins = resolveAllowedOrigins();
   const allowedOrigins = new Set(corsOrigins);
   const database = createTenantAwarePool(baseDatabase);
   app.use(apiSecurityHeaders);
   app.use(cors({
-    origin: corsOrigins,
+    origin(requestOrigin, callback) {
+      callback(null, !requestOrigin || allowedOrigins.has(requestOrigin));
+    },
     credentials: true,
     allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Workspace-Id", "Idempotency-Key"],
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
   }));
   app.use(express.json({ limit: "1mb" }));
+
+  if (options.ensureReady) {
+    const ensureReady = options.ensureReady;
+    app.use((_req, _res, next) => {
+      void ensureReady().then(() => next(), next);
+    });
+  }
 
   app.get("/api/health", async (_req, res, next) => {
     try {
@@ -72,7 +116,7 @@ export function createApp(baseDatabase: ApiDatabase = pool, options: AppOptions 
     baseDatabase,
     database,
     allowedOrigins,
-    process.env.FRONTEND_URL ?? "http://localhost:5173"
+    process.env.FRONTEND_URL?.trim() || null
   ));
   app.use(
     "/api",
@@ -622,12 +666,28 @@ async function getExpenseById(database: Pick<Pool, "query">, id: string) {
   return normalizeExpense(result.rows[0]);
 }
 
-const app = createApp();
+let databaseReady: Promise<void> | null = null;
+function ensureDatabaseInitialized(): Promise<void> {
+  if (process.env.SKIP_STARTUP_MIGRATIONS === "true") {
+    return Promise.resolve();
+  }
+  if (!databaseReady) {
+    databaseReady = initializeDatabase().catch((error) => {
+      databaseReady = null;
+      throw error;
+    });
+  }
+  return databaseReady;
+}
+
+const app = createApp(pool, { ensureReady: ensureDatabaseInitialized });
+export default app;
+
 const isEntryPoint = process.argv.slice(1).some(argument =>
   !argument.startsWith("-") && import.meta.url === pathToFileURL(resolve(argument)).href
 );
 if (isEntryPoint) {
-  initializeDatabase()
+  ensureDatabaseInitialized()
     .then(() => app.listen(port, () => console.log(`Payday API listening on http://localhost:${port}`)))
     .catch((error) => {
       console.error("Failed to initialize PostgreSQL:", error);

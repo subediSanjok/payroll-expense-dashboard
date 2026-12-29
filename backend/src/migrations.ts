@@ -1,11 +1,26 @@
-import { readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
 
 type MigrationDatabase = Pick<Pool, "connect">;
 
-const migrationDirectory = fileURLToPath(new URL("../migrations/", import.meta.url));
+async function resolveMigrationDirectory(): Promise<string> {
+  const candidates = [
+    fileURLToPath(new URL("../migrations/", import.meta.url)),
+    resolve(process.cwd(), "migrations"),
+    resolve(process.cwd(), "backend/migrations")
+  ];
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      // Try next candidate path.
+    }
+  }
+  return candidates[0]!;
+}
 
 export async function runMigrations(database: MigrationDatabase) {
   const client = await database.connect();
@@ -19,6 +34,7 @@ export async function runMigrations(database: MigrationDatabase) {
 
     await client.query("SELECT pg_advisory_lock(784231905)");
     try {
+      const migrationDirectory = await resolveMigrationDirectory();
       const files = (await readdir(migrationDirectory))
         .filter(file => /^\d+_[a-z0-9_]+\.sql$/i.test(file))
         .sort();

@@ -15,7 +15,7 @@ import { summarizeBudget } from "../src/budget-domain.ts";
 import { runMigrations } from "../src/migrations.ts";
 
 process.env.PGPASSWORD = process.env.PGPASSWORD || "test";
-const { createApp } = await import("../src/index.ts");
+const { createApp, default: defaultApp } = await import("../src/index.ts");
 
 test("calculates payroll adjustments and final settlements with decimal arithmetic", () => {
   const adjustment = calculatePayrollAdjustment([
@@ -1486,4 +1486,30 @@ test("creates payroll periods, snapshots compensation, requires statutory review
     assert.equal(records.length, 1);
     assert.equal(records[0].netTotal, "5000");
   }, database);
+});
+
+test("allows same-origin POST requests, rejects unlisted cross-origin POSTs, and exports default Express app", async () => {
+  assert.equal(typeof defaultApp, "function");
+  await withApi(async baseUrl => {
+    const sameOrigin = await fetch(`${baseUrl}/api/employees`, {
+      method: "POST",
+      headers: {
+        Origin: baseUrl,
+        "Content-Type": "application/json"
+      },
+      body: "{}"
+    });
+    assert.equal(sameOrigin.status, 401);
+
+    const crossOrigin = await fetch(`${baseUrl}/api/employees`, {
+      method: "POST",
+      headers: {
+        Origin: "https://evil.example",
+        "Content-Type": "application/json"
+      },
+      body: "{}"
+    });
+    assert.equal(crossOrigin.status, 403);
+    assert.deepEqual(await crossOrigin.json(), { message: "Request origin is not allowed" });
+  }, new MemoryDatabase(), false);
 });
