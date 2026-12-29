@@ -819,17 +819,17 @@ test("applies production-safe response headers to every API route", async () => 
   });
 });
 
-  test("allows employee reporting conversions but not budget access", async () => {
-    await withApi(async baseUrl => {
-      const conversion = await request(baseUrl, "/api/reporting-conversions", "POST", {
-        items: [{ id: "own-record", amount: "12.34", currencyCode: "USD", effectiveDate: "2026-03-01" }]
-      });
-      assert.equal(conversion.status, 200);
-      const body = await conversion.json() as { items: Row[] };
-      assert.equal(body.items[0].amount, "12.34");
-      assert.equal((await request(baseUrl, "/api/budgets/analysis?month=2026-03")).status, 403);
-    }, new CurrencyMemoryDatabase(), true, "employee");
-  });
+test("allows employee reporting conversions but not budget access", async () => {
+  await withApi(async baseUrl => {
+    const conversion = await request(baseUrl, "/api/reporting-conversions", "POST", {
+      items: [{ id: "own-record", amount: "12.34", currencyCode: "USD", effectiveDate: "2026-03-01" }]
+    });
+    assert.equal(conversion.status, 200);
+    const body = await conversion.json() as { items: Row[] };
+    assert.equal(body.items[0].amount, "12.34");
+    assert.equal((await request(baseUrl, "/api/budgets/analysis?month=2026-03")).status, 403);
+  }, new CurrencyMemoryDatabase(), true, "employee");
+});
 
 async function request(baseUrl: string, path: string, method = "GET", body?: unknown) {
   return fetch(`${baseUrl}${path}`, {
